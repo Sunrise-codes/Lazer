@@ -1045,11 +1045,15 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
       plugin.playerMenuItems.clear();
       plugin.pages.clear();
       MediaRequestRules.remove(id);
-      _plugins.remove(plugin);
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove(_key(id));
-      if (plugin.manifest.consoleImage != null) await removeConsoleImage(id);
-      await afterChange?.call();
+      _plugins.remove(plugin);
+      _notify();
+      try {
+        if (plugin.manifest.consoleImage != null) await removeConsoleImage(id);
+      } finally {
+        await afterChange?.call();
+      }
     } finally {
       busy = false;
       _notify();

@@ -63,7 +63,7 @@ void main() {
     manager.dispose();
     await root.delete(recursive: true);
   });
-  test('uninstall removes the credentials stored beside the plugin', () async {
+  test('uninstall clears credentials before the next install', () async {
     await manager.importZip(package());
     final plugin = manager.plugins.single;
     final Directory data = Directory(
@@ -73,9 +73,33 @@ void main() {
     await File(
       p.join(data.path, 'storage.json'),
     ).writeAsString('{"token":"secret"}');
-    await manager.uninstall(plugin.manifest.id);
+    var removalReported = false;
+    final readyToInstall = Completer<void>();
+    manager.addListener(() {
+      if (manager.plugins.isNotEmpty) return;
+      if (manager.busy) {
+        removalReported = true;
+      } else if (!readyToInstall.isCompleted) {
+        readyToInstall.complete();
+      }
+    });
+    final uninstall = manager.uninstall(plugin.manifest.id);
+    await readyToInstall.future;
+    expect(removalReported, isTrue);
     expect(manager.plugins, isEmpty);
     expect(await data.exists(), isFalse);
+    final reinstall = manager.importZip(package(version: '1.1.0'));
+    await uninstall;
+    final replacement = await reinstall;
+    expect(replacement.manifest.version, '1.1.0');
+    expect(await File(p.join(data.path, 'storage.json')).exists(), isFalse);
+    expect(
+      await root
+          .list()
+          .where((item) => p.basename(item.path).startsWith('.uninstalled-'))
+          .isEmpty,
+      isTrue,
+    );
   });
   test('default and custom sources normalize directory and JSON URLs', () {
     expect(

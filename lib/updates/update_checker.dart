@@ -135,10 +135,11 @@ class UpdateChecker {
        endpoint =
            endpoint ??
            Uri.parse(
-             'https://api.github.com/repos/chuxuehaocai/Lazer/releases?per_page=100',
+             'https://api.github.com/repos/$_repository/releases?per_page=100',
            );
 
-  static const String repositoryUrl = 'https://github.com/chuxuehaocai/Lazer';
+  static const String _repository = 'Sunrise-codes/Lazer';
+  static const String repositoryUrl = 'https://github.com/$_repository';
 
   final Future<http.Response> Function(Uri uri) _fetch;
   final Uri endpoint;

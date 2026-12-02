@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -43,6 +44,63 @@ Future<void> _tapSwitch(WidgetTester tester, String key) async {
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues(<String, Object>{}));
+
+  testWidgets('About shows and opens the current GitHub project', (
+    tester,
+  ) async {
+    const repository = 'https://github.com/Sunrise-codes/Lazer';
+    const channel = MethodChannel('dev.naominet.lazer/updates');
+    String? openedUrl;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+      call,
+    ) async {
+      if (call.method != 'openUrl') return null;
+      openedUrl = call.arguments['url'] as String;
+      return true;
+    });
+    addTearDown(() {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        channel,
+        null,
+      );
+    });
+    final state = AppState(catalog: Catalog(gateway: TestMusicGateway()));
+    addTearDown(state.dispose);
+    await tester.pumpWidget(_host(state));
+    await tester.pumpAndSettle();
+
+    final about = find.byKey(const ValueKey('open-about-lazer'));
+    await tester.scrollUntilVisible(
+      about.hitTestable(),
+      240,
+      scrollable: find
+          .ancestor(of: about, matching: find.byType(Scrollable))
+          .first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(about);
+    await tester.pumpAndSettle();
+    final project = find.byKey(const ValueKey('open-github-project'));
+    await tester.scrollUntilVisible(
+      project.hitTestable(),
+      240,
+      scrollable: find
+          .ancestor(of: project, matching: find.byType(Scrollable))
+          .first,
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: project, matching: find.text(repository)),
+      findsOneWidget,
+    );
+    await tester.tap(project);
+    await tester.pumpAndSettle();
+    expect(openedUrl, repository);
+    expect(
+      state.updateChecker.endpoint.path,
+      '/repos/Sunrise-codes/Lazer/releases',
+    );
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('the playback section carries the auto-resume switch', (
     tester,

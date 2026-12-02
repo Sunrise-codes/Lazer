@@ -15,6 +15,7 @@ import 'package:lazer_nextgen/ui/plugin_manager_page.dart';
 import 'package:lazer_nextgen/ui/widgets.dart';
 
 import 'support/music_gateway.dart';
+import 'support/windows_zip_picker.dart';
 
 class _State extends AppState {
   _State() : super(catalog: Catalog(gateway: TestMusicGateway())) {
@@ -70,7 +71,10 @@ void main() {
     addTearDown(tester.view.reset);
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       const MethodChannel('window_manager'),
-      (call) async => call.method.startsWith('is') ? false : null,
+      (call) async {
+        if (call.method == 'getId') return TestWindowsZipPicker.windowHandle;
+        return call.method.startsWith('is') ? false : null;
+      },
     );
     await tester.runAsync(
       () => AppLocalizations.delegate.load(const Locale('en')),
@@ -141,18 +145,39 @@ void main() {
     await tester.pump();
   });
 
-  testWidgets('standalone plugin routes keep their commands visible', (
-    tester,
-  ) async {
-    await openManager(tester, directRoute: true);
+  for (final direct in [false, true]) {
+    testWidgets(
+      'ZIP picker reopens after visiting the market '
+      'from the ${direct ? 'standalone' : 'embedded'} manager',
+      (tester) async {
+        var picks = 0;
+        TestWindowsZipPicker(() async {
+          picks++;
+          return null;
+        }).install();
+        await openManager(tester, directRoute: direct);
 
-    expect(find.byKey(const ValueKey('plugin-market-action')), findsOneWidget);
-    expect(find.byKey(const ValueKey('plugin-import-action')), findsOneWidget);
-    expect(tester.takeException(), isNull);
+        final upload = find.byKey(const ValueKey('plugin-import-action'));
+        final market = find.byKey(const ValueKey('plugin-market-action'));
+        await tester.tap(upload, kind: PointerDeviceKind.mouse);
+        await tester.pumpAndSettle();
+        expect(picks, 1);
+        await tester.tap(market, kind: PointerDeviceKind.mouse);
+        await tester.pumpAndSettle();
+        final back = find.byKey(const ValueKey('settings-detail-back'));
+        await tester.tap(back.hitTestable(), kind: PointerDeviceKind.mouse);
+        await tester.pumpAndSettle();
+        await tester.tap(upload, kind: PointerDeviceKind.mouse);
+        await tester.pumpAndSettle();
+        expect(picks, 2);
+        expect(tester.takeException(), isNull);
 
-    await tester.pumpWidget(const SizedBox.shrink());
-    await tester.pump();
-  });
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.windows),
+    );
+  }
 
   testWidgets('hovering the market commands throws nothing', (tester) async {
     await openManager(tester);

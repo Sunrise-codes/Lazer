@@ -124,6 +124,14 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
   }
 
   bool busy = false;
+
+  // Page events can wait for a permission prompt or a network response.
+  // Publish install availability even while one of those batches is open.
+  void _setBusy(bool value) {
+    busy = value;
+    _notifyNow();
+  }
+
   PluginPageNavigation? pageNavigation;
   Future<Object?> Function(Map<String, dynamic> spec)? onPlayerControl;
 
@@ -583,7 +591,12 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
     try {
       final directory = await (await root).create(recursive: true);
       await for (final item in directory.list(followLinks: false)) {
-        if (item is! Directory || p.basename(item.path).startsWith('.')) {
+        if (item is! Directory) continue;
+        final name = p.basename(item.path);
+        if (name.startsWith('.')) {
+          if (name.startsWith('.uninstalled-')) {
+            unawaited(_deleteRetiredPackage(item));
+          }
           continue;
         }
         try {
@@ -1189,15 +1202,13 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
         const PluginException('正在处理插件，请稍候。'),
       );
     }
-    busy = true;
-    _notify();
+    _setBusy(true);
     return _installPackage(
       bytes,
       expectedId: expectedId,
       expectedVersion: expectedVersion,
     ).whenComplete(() {
-      busy = false;
-      _notify();
+      _setBusy(false);
     });
   }
 
@@ -1374,8 +1385,7 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
     // it a fresh restart budget for the next crash.
     _invalidateRestart(id);
     _restartFailures.remove(id);
-    busy = true;
-    _notify();
+    _setBusy(true);
     _beginNotificationBatch();
     try {
       await _awaitRecovery(id);
@@ -1396,8 +1406,7 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
       }
       await afterChange?.call();
     } finally {
-      busy = false;
-      _notify();
+      _setBusy(false);
       _endNotificationBatch();
     }
   }
@@ -1411,8 +1420,7 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
     // this call starts begins with a full restart budget.
     _invalidateRestart(id);
     _restartFailures.remove(id);
-    busy = true;
-    _notify();
+    _setBusy(true);
     try {
       await _awaitRecovery(id);
       plugin.dataAccess.suspend();
@@ -1430,8 +1438,7 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
       if (plugin.enabled) await _start(plugin);
       await afterChange?.call();
     } finally {
-      busy = false;
-      _notify();
+      _setBusy(false);
     }
   }
 
@@ -1444,8 +1451,7 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
     // this call starts begins with a full restart budget.
     _invalidateRestart(id);
     _restartFailures.remove(id);
-    busy = true;
-    _notify();
+    _setBusy(true);
     try {
       await _awaitRecovery(id);
       plugin.dataAccess.suspend();
@@ -1465,8 +1471,7 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
       if (plugin.enabled) await _start(plugin);
       await afterChange?.call();
     } finally {
-      busy = false;
-      _notify();
+      _setBusy(false);
     }
   }
 
@@ -1479,8 +1484,7 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
     // this call starts begins with a full restart budget.
     _invalidateRestart(id);
     _restartFailures.remove(id);
-    busy = true;
-    _notify();
+    _setBusy(true);
     try {
       await _awaitRecovery(id);
       plugin.dataAccess.suspend();
@@ -1498,8 +1502,7 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
       if (plugin.enabled) await _start(plugin);
       await afterChange?.call();
     } finally {
-      busy = false;
-      _notify();
+      _setBusy(false);
     }
   }
 
@@ -1512,8 +1515,7 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
     // this call starts begins with a full restart budget.
     _invalidateRestart(id);
     _restartFailures.remove(id);
-    busy = true;
-    _notify();
+    _setBusy(true);
     try {
       await _awaitRecovery(id);
       plugin.dataAccess.suspend();
@@ -1531,8 +1533,7 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
       if (plugin.enabled) await _start(plugin);
       await afterChange?.call();
     } finally {
-      busy = false;
-      _notify();
+      _setBusy(false);
     }
   }
 
@@ -1545,8 +1546,7 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
     // this call starts begins with a full restart budget.
     _invalidateRestart(id);
     _restartFailures.remove(id);
-    busy = true;
-    _notify();
+    _setBusy(true);
     try {
       await _awaitRecovery(id);
       plugin.dataAccess.suspend();
@@ -1564,8 +1564,7 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
       if (plugin.enabled) await _start(plugin);
       await afterChange?.call();
     } finally {
-      busy = false;
-      _notify();
+      _setBusy(false);
     }
   }
 
@@ -1578,8 +1577,7 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
     // this call starts begins with a full restart budget.
     _invalidateRestart(id);
     _restartFailures.remove(id);
-    busy = true;
-    _notify();
+    _setBusy(true);
     try {
       await _awaitRecovery(id);
       plugin.dataAccess.suspend();
@@ -1599,8 +1597,16 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
       if (plugin.enabled) await _start(plugin);
       await afterChange?.call();
     } finally {
-      busy = false;
-      _notify();
+      _setBusy(false);
+    }
+  }
+
+  Future<void> _deleteRetiredPackage(Directory directory) async {
+    try {
+      await directory.delete(recursive: true);
+    } on FileSystemException catch (error) {
+      // Restore retries leftover directories after an interrupted cleanup.
+      AppLog.shared.event('plugin', 'uninstall-cleanup', {'error': '$error'});
     }
   }
 
@@ -1611,8 +1617,8 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
     // this call starts begins with a full restart budget.
     _invalidateRestart(id);
     _restartFailures.remove(id);
-    busy = true;
-    _notify();
+    _setBusy(true);
+    Future<void>? cleanup;
     try {
       await _awaitRecovery(id);
       plugin.dataAccess.suspend();
@@ -1625,7 +1631,6 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
       if (p.dirname(directory.absolute.path) != base) {
         throw const FormatException();
       }
-      if (await directory.exists()) await directory.delete(recursive: true);
       // Credentials and storage written by the plugin live beside the plugin
       // directory, not inside it. Uninstalling used to leave session cookies in
       // plaintext, and reinstalling the same id brought them back.
@@ -1639,11 +1644,20 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
       if (p.dirname(backup.absolute.path) == base && await backup.exists()) {
         await backup.delete(recursive: true);
       }
+      // Detach the installed package in one rename. A reinstall can reuse its
+      // normal path while the old package's many assets are being deleted.
+      if (await directory.exists()) {
+        final retired = await directory.rename(
+          p.join(base, '.uninstalled-$id-${DateTime.now().microsecondsSinceEpoch}'),
+        );
+        cleanup = _deleteRetiredPackage(retired);
+      }
       _plugins.remove(plugin);
+      _notify();
       await afterChange?.call();
     } finally {
-      busy = false;
-      _notify();
+      _setBusy(false);
+      await cleanup;
     }
   }
 
@@ -1656,7 +1670,6 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
     if (_notificationBatchDepth == 0) return;
     _notificationBatchDepth--;
     if (_notificationBatchDepth == 0 && _notificationPending) {
-      _notificationPending = false;
       _notifyNow();
     }
   }
@@ -1670,6 +1683,7 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
   }
 
   void _notifyNow() {
+    _notificationPending = false;
     if (!_disposed) notifyListeners();
   }
 

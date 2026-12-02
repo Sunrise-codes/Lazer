@@ -511,32 +511,36 @@ class SettingsDetailScaffold extends StatelessWidget {
         .dependOnInheritedWidgetOfExactType<_SettingsDetailScope>();
     final close = scope?.close;
     final bool subviewActive = scope?.active ?? true;
-    final Widget? trailing = actions.isEmpty
-        ? null
-        : Wrap(spacing: 8, children: actions);
     final bool floating =
         WindowChromeScope.maybeLayoutOf(context)?.inline == true;
-    // Embedded subviews put their commands in the floating capsule because the
-    // capsule paints over the page header. A standalone route owns a real header
-    // row, so keeping its commands there makes them visible when it is pushed
-    // directly from the login dialog.
-    final bool capsuleActions =
-        floating && actions.isNotEmpty && close != null;
-    final Widget? inlineTrailing = capsuleActions ? null : trailing;
-    final Widget? capsuleLeading = capsuleActions
-        ? FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                for (var i = 0; i < actions.length; i++) ...<Widget>[
-                  if (i > 0) const SizedBox(width: 8),
-                  actions[i],
-                ],
+    // The window buttons cover the top-right corner on standalone routes too.
+    // Put page commands beside them wherever this scaffold was opened.
+    final Widget? trailing;
+    if (actions.isEmpty) {
+      trailing = null;
+    } else if (floating) {
+      trailing = WindowChromeActions(
+        key: const ValueKey('settings-capsule-actions'),
+        playerDriven: false,
+        active: subviewActive,
+        leading: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              for (var i = 0; i < actions.length; i++) ...<Widget>[
+                if (i > 0) const SizedBox(width: 8),
+                actions[i],
               ],
-            ),
-          )
-        : null;
+            ],
+          ),
+        ),
+        leadingWidth: kWindowChromeTextActionWidth * actions.length,
+        children: const <Widget>[],
+      );
+    } else {
+      trailing = Wrap(spacing: 8, children: actions);
+    }
     // The floating capsule is centred on the band, so the back button has to be
     // too: the control is placed on the capsule's own centre line instead of the
     // scaffold's top edge, which left it reading high beside the pill.
@@ -577,7 +581,7 @@ class SettingsDetailScaffold extends StatelessWidget {
             )
           else
             const Spacer(),
-          ?inlineTrailing,
+          ?trailing,
         ],
       );
       return _DetailRouteSurface(
@@ -656,30 +660,11 @@ class SettingsDetailScaffold extends StatelessWidget {
                     ),
                   ),
                 ),
-              if (inlineTrailing != null)
+              if (trailing != null)
                 Positioned(
-                  top: headerTop + 8,
+                  top: floating ? headerTop : headerTop + 8,
                   right: inset,
-                  child: inlineTrailing,
-                ),
-              // The command is painted by the capsule's root overlay, so it is
-              // placed over the page instead of inside a column: it reserves no
-              // height and floats above whatever the page is showing.
-              if (capsuleLeading != null)
-                Positioned(
-                  top: headerTop,
-                  right: inset,
-                  child: WindowChromeActions(
-                    key: const ValueKey('settings-capsule-actions'),
-                    playerDriven: false,
-                    // The subview is not a route: without this flag the capsule
-                    // would keep the command "current" until the page is torn
-                    // down, and the command would vanish without an exit.
-                    active: subviewActive,
-                    leading: capsuleLeading,
-                    leadingWidth: kWindowChromeTextActionWidth * actions.length,
-                    children: const <Widget>[],
-                  ),
+                  child: trailing,
                 ),
             ],
           );

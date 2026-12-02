@@ -877,15 +877,20 @@ void main() {
       });
       await tester.tap(find.byKey(const ValueKey('plugin-import-action')));
       final deadline = Stopwatch()..start();
+      final progress = find.byKey(const ValueKey('plugin-import-progress'));
+      var sawProgress = false;
       while (!imported.isCompleted && deadline.elapsed.inSeconds < 10) {
         // Native file I/O and widget-zone callbacks both need to make progress.
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 10)),
         );
         await tester.pump(const Duration(milliseconds: 16));
+        sawProgress |= progress.evaluate().isNotEmpty;
       }
       expect(imported.isCompleted, isTrue, reason: 'ZIP import must complete');
+      expect(sawProgress, isTrue);
       await tester.pumpAndSettle();
+      expect(progress, findsNothing);
       expect(find.text('Fixture plugin'), findsOneWidget);
       expect(find.text('插件已安装'), findsOneWidget);
       expect(app.musicProvider.id, 'alpha');
@@ -894,6 +899,29 @@ void main() {
         same(retainedHifi),
       );
       expect(tester.takeException(), isNull);
+      await tester.runAsync(
+        () => packageFile.writeAsBytes(ZipEncoder().encode(Archive())),
+      );
+      await tester.tap(find.byKey(const ValueKey('plugin-import-action')));
+      final dialog = find.byType(AlertDialog);
+      deadline.reset();
+      while (dialog.evaluate().isEmpty && deadline.elapsed.inSeconds < 10) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: dialog,
+          matching: find.text('ZIP 根目录缺少 manifest.json。'),
+        ),
+        findsOneWidget,
+      );
+      expect(progress, findsNothing);
+      await tester.tap(find.descendant(of: dialog, matching: find.text('关闭')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('settings-detail-back')));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);

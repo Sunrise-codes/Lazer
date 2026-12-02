@@ -1,12 +1,14 @@
 import 'dart:async';
+import 'dart:typed_data' show BytesBuilder;
 
-import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../animation/apple_modal.dart';
 import '../l10n/app_localizations.dart';
+import '../platform/plugin_zip_picker.dart'
+    if (dart.library.io) '../platform/plugin_zip_picker_io.dart';
 import '../plugins/plugin_manifest.dart';
 import '../plugins/plugin_manager.dart';
 import '../state/app_state.dart';
@@ -21,8 +23,11 @@ import 'plugin_market_page.dart';
 import 'plugin_console_page.dart';
 import '../theme/shape_scale.dart';
 
-String _errorText(Object error) =>
-    error is FormatException ? error.message : '$error';
+String _errorText(Object error) => switch (error) {
+  FormatException(:final message) => message,
+  PlatformException(message: final message?) => message,
+  _ => '$error',
+};
 
 class PluginManagerPage extends StatelessWidget {
   const PluginManagerPage({super.key, required this.state});
@@ -41,6 +46,8 @@ class PluginManagerView extends StatefulWidget {
 class _PluginManagerViewState extends State<PluginManagerView>
     with BuildSafeState<PluginManagerView> {
   bool _picking = false;
+  bool _importing = false;
+  double? _readProgress;
   PluginManager get manager => widget.state.pluginManager;
   @override
   void initState() {
@@ -52,23 +59,34 @@ class _PluginManagerViewState extends State<PluginManagerView>
     if (_picking || manager.busy) return;
     setState(() => _picking = true);
     try {
-      final file = await openFile(
-        acceptedTypeGroups: [
-          XTypeGroup(
-            label: context.tr('Lazer 插件'),
-            extensions: ['zip'],
-            mimeTypes: ['application/zip', 'application/x-zip-compressed'],
-            uniformTypeIdentifiers: ['public.zip-archive'],
-          ),
-        ],
-      );
+      final file = await pickPluginZip(context.tr('Lazer 插件'));
       if (file == null || !mounted) return;
+      setState(() {
+        _importing = true;
+        _readProgress = 0;
+      });
       final int length = await file.length();
       if (!mounted) return;
       if (length > maxPluginArchiveBytes) {
-        throw FormatException(context.tr('插件包不能超过 16 MB。'));
+        throw const FormatException('插件包不能超过 16 MB。');
       }
-      await manager.importZip(await file.readAsBytes());
+      final bytes = BytesBuilder(copy: false);
+      await for (final chunk in file.openRead()) {
+        if (!mounted) return;
+        if (bytes.length + chunk.length > maxPluginArchiveBytes) {
+          throw const FormatException('插件包不能超过 16 MB。');
+        }
+        bytes.add(chunk);
+        if (length > 0) {
+          final fraction = (bytes.length / length).clamp(0.0, 1.0);
+          if (fraction - _readProgress! >= 0.02) {
+            setState(() => _readProgress = fraction);
+          }
+        }
+      }
+      if (!mounted) return;
+      setState(() => _readProgress = null);
+      await manager.importZip(bytes.takeBytes());
       if (mounted) {
         ScaffoldMessenger.of(
           context,
@@ -76,12 +94,29 @@ class _PluginManagerViewState extends State<PluginManagerView>
       }
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(context.tr(_errorText(error)))));
+        setState(() => _importing = false);
+        await showAppleDialog<void>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const TrText('导入失败，请重试。'),
+            scrollable: true,
+            content: Text(context.tr(_errorText(error))),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const TrText('关闭'),
+              ),
+            ],
+          ),
+        );
       }
     } finally {
-      if (mounted) setState(() => _picking = false);
+      if (mounted) {
+        setState(() {
+          _picking = false;
+          _importing = false;
+        });
+      }
     }
   }
 
@@ -130,65 +165,88 @@ class _PluginManagerViewState extends State<PluginManagerView>
             onPressed: manager.busy || _picking ? null : _import,
           ),
         ],
-        child: ListView(
-          padding: EdgeInsets.fromLTRB(
-            20,
-            8 + SettingsDetailScaffold.topInsetOf(context),
-            20,
-            32,
-          ),
+        child: Column(
           children: [
-            // The same air above the title as every settings category page:
-            // 8 from the list plus 12 from the title itself.
-            ApplePageTitle(
-              title: '插件管理',
-              subtitle: manager.plugins.isEmpty
-                  ? '还没有导入插件'
-                  : '${manager.plugins.length} 个插件已安装',
-              padding: const EdgeInsets.fromLTRB(0, 12, 0, 18),
-            ),
-            AppleGroupedCard(
-              margin: EdgeInsets.zero,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(Icons.extension_rounded, color: apple.accent),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Text(
-                        context.tr(
-                          '插件以 ZIP 导入，可用 Lua 或 WebAssembly 编写。每个插件运行在独立沙箱中，只能访问清单声明的网络域名、存储和文件沙箱。',
-                        ),
-                        style: Theme.of(context).textTheme.bodyMedium,
+            Expanded(
+              child: ListView(
+                padding: EdgeInsets.fromLTRB(
+                  20,
+                  8 + SettingsDetailScaffold.topInsetOf(context),
+                  20,
+                  32,
+                ),
+                children: [
+                  // The same air above the title as every settings category page:
+                  // 8 from the list plus 12 from the title itself.
+                  ApplePageTitle(
+                    title: '插件管理',
+                    subtitle: manager.plugins.isEmpty
+                        ? '还没有导入插件'
+                        : '${manager.plugins.length} 个插件已安装',
+                    padding: const EdgeInsets.fromLTRB(0, 12, 0, 18),
+                  ),
+                  AppleGroupedCard(
+                    margin: EdgeInsets.zero,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(Icons.extension_rounded, color: apple.accent),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Text(
+                              context.tr(
+                                '插件以 ZIP 导入，可用 Lua 或 WebAssembly 编写。每个插件运行在独立沙箱中，只能访问清单声明的网络域名、存储和文件沙箱。',
+                              ),
+                              style: Theme.of(context).textTheme.bodyMedium,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                  ],
-                ),
+                  ),
+                  const SizedBox(height: 18),
+                  if (manager.plugins.isEmpty)
+                    const AppleGroupedCard(
+                      margin: EdgeInsets.zero,
+                      child: AppleEmptyState(
+                        message: '还没有安装插件。先导入一个音乐平台插件。',
+                        icon: Icons.extension_off_rounded,
+                      ),
+                    )
+                  else
+                    AppleGroupedCard(
+                      margin: EdgeInsets.zero,
+                      child: Column(
+                        children: [
+                          for (var i = 0; i < manager.plugins.length; i++) ...[
+                            if (i > 0)
+                              Divider(height: 1, color: apple.separator),
+                            _PluginRow(
+                              plugin: manager.plugins[i],
+                              manager: manager,
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                ],
               ),
             ),
-            const SizedBox(height: 18),
-            if (manager.plugins.isEmpty)
-              const AppleGroupedCard(
-                margin: EdgeInsets.zero,
-                child: AppleEmptyState(
-                  message: '还没有安装插件。先导入一个音乐平台插件。',
-                  icon: Icons.extension_off_rounded,
-                ),
-              )
-            else
-              AppleGroupedCard(
-                margin: EdgeInsets.zero,
+            if (_importing)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
                 child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    for (var i = 0; i < manager.plugins.length; i++) ...[
-                      if (i > 0) Divider(height: 1, color: apple.separator),
-                      _PluginRow(
-                        plugin: manager.plugins[i],
-                        manager: manager,
-                      ),
-                    ],
+                    TrText(_readProgress == null ? '正在解压并准备安装…' : '导入中'),
+                    const SizedBox(height: 6),
+                    LinearProgressIndicator(
+                      key: const ValueKey('plugin-import-progress'),
+                      value: _readProgress,
+                      semanticsLabel: context.tr('导入中'),
+                    ),
                   ],
                 ),
               ),

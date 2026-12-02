@@ -1,6 +1,7 @@
 @TestOn('vm')
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -74,6 +75,51 @@ void main() {
     manager.dispose();
     await manager.shutdownSettled;
     await temp.delete(recursive: true);
+  });
+
+  test('ZIP import becomes available while another page is still waiting', () async {
+    const id = 'test.waiting-page';
+    final page = await Directory('${plugins.path}/$id').create(recursive: true);
+    await File('${page.path}/manifest.json').writeAsString(jsonEncode({
+      'id': id,
+      'name': 'Waiting page',
+      'version': '1.0.0',
+      'apiVersion': 1,
+      'type': 'other',
+      'permissions': {
+        'data': ['library'],
+      },
+    }));
+    await File('${page.path}/main.lua').writeAsString('''
+      host.add_page({id="tools", title="Tools", elements={
+        {type="button", id="read", title="Read library"}
+      }})
+      return {call=function(op)
+        if op == "page_event" then return host.request_permission("library") end
+        return {providers={}}
+      end}
+    ''');
+    await manager.restore();
+    final prompted = Completer<void>();
+    final answer = Completer<bool>();
+    manager.onPermissionRequest = (_, _) {
+      prompted.complete();
+      return answer.future;
+    };
+    var reportedBusy = manager.busy;
+    manager.addListener(() => reportedBusy = manager.busy);
+    final install = manager.importZip(zip);
+    expect(reportedBusy, isTrue);
+    final event = manager.invokePluginPageEvent(id, 'tools', 'read', null);
+    try {
+      await prompted.future;
+      await install;
+      expect(manager.busy, isFalse);
+      expect(reportedBusy, isFalse);
+    } finally {
+      answer.complete(false);
+      await event;
+    }
   });
 
   test(
