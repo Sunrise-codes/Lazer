@@ -144,7 +144,7 @@ Upstream-Name: Lazer
 Source: https://github.com/chuxuehaocai/Lazer
 
 Files: *
-Copyright: © 2026 Sunrising Industries Ltd(UK). All rights reserved.
+Copyright: © 2026 SUNRISING INDUSTRIES LTD. All rights reserved.
 License: AGPL-3.0-or-later
  The original Lazer source in this repository is licensed under the
  GNU Affero General Public License, version 3 or any later version.

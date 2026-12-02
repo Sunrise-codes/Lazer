@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lazer_nextgen/cache/disk_cache.dart';
@@ -15,6 +16,57 @@ void main() {
     await disk.settle();
     await directory.delete(recursive: true);
   });
+
+  test(
+    'a fast source waits for disk writes before delivering the whole track',
+    () async {
+      const chunks = 128;
+      final data = Uint8List(64 * 1024);
+      final firstEventTurn = Completer<int>();
+      var delivered = 0;
+      Stream<List<int>> source() async* {
+        Timer.run(() => firstEventTurn.complete(delivered));
+        for (var i = 0; i < chunks; i++) {
+          delivered++;
+          yield data;
+        }
+      }
+
+      final file = await disk.put(CacheBucket.audio, 'large', source);
+      expect(await file!.length(), chunks * data.length);
+      expect(await firstEventTurn.future, lessThan(chunks));
+    },
+  );
+
+  test(
+    'an oversized stream releases its partial file and can be retried',
+    () async {
+      final truncated = await disk.put(
+        CacheBucket.audio,
+        'retry',
+        () => Stream.fromIterable([
+          [1, 2],
+          [3, 4],
+        ]),
+        maxBytes: 3,
+      );
+      expect(truncated, isNull);
+      expect(await disk.find(CacheBucket.audio, 'retry'), isNull);
+      expect(
+        await directory
+            .list(recursive: true)
+            .where((entry) => entry.path.endsWith('.part'))
+            .isEmpty,
+        isTrue,
+      );
+      final file = await disk.put(
+        CacheBucket.audio,
+        'retry',
+        () => Stream.value([5, 6]),
+      );
+      expect(await file!.readAsBytes(), [5, 6]);
+    },
+  );
 
   test(
     'settle joins an active stream write and maintenance it schedules later',

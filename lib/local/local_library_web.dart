@@ -78,15 +78,24 @@ class LocalTrack {
   );
 }
 
-/// Imported audio bytes, kept in the browser's IndexedDB. A track's `path` is
+/// Imported audio files, kept in the browser's IndexedDB. A track's `path` is
 /// its store key, and playback resolves it to an object URL.
 class LocalBlobStore {
   LocalBlobStore._();
   static final LocalBlobStore instance = LocalBlobStore._();
 
-  final Map<String, Uint8List> _memory = <String, Uint8List>{};
+  final _sessionFiles = <String, html.Blob>{};
   final Map<String, String> _urls = <String, String>{};
   Object? _db;
+  Future<void> _pending = Future.value();
+
+  // Keep URL ownership, session fallback and IndexedDB in the same order
+  // when an import overlaps a playback lookup, replacement or removal.
+  Future<T> _ordered<T>(Future<T> Function() operation) {
+    final next = _pending.then((_) => operation());
+    _pending = next.then<void>((_) {}, onError: (Object _) {});
+    return next;
+  }
 
   Future<dynamic> _open() async {
     final existing = _db;
@@ -98,62 +107,66 @@ class LocalBlobStore {
       version: 1,
       onUpgradeNeeded: (event) {
         final created = (event.target as dynamic).result;
-        final names = created.objectStoreNames as List?;
-        if (names == null || !names.contains('tracks')) {
-          created.createObjectStore('tracks', keyPath: 'id');
-        }
+        created.createObjectStore('tracks', keyPath: 'id');
       },
     );
     return _db = db;
   }
 
-  Future<void> put(String id, Uint8List bytes) async {
-    _memory[id] = bytes;
+  Future<void> put(String id, html.Blob file) => _ordered(() async {
     try {
       final db = await _open();
-      await db
-          .transaction('tracks', 'readwrite')
-          .objectStore('tracks')
-          .put(<String, Object?>{'id': id, 'bytes': bytes});
+      final write = db.transaction('tracks', 'readwrite');
+      await Future.wait<dynamic>([
+        write.completed,
+        write.objectStore('tracks').put({'id': id, 'file': file}),
+      ]);
+      _sessionFiles.remove(id);
     } catch (_) {
-      // Private mode can refuse IndexedDB; the session keeps the bytes.
+      // Private mode or a full disk can refuse persistence.
+      _sessionFiles[id] = file;
     }
-  }
+    _revokeUrl(id);
+  });
 
-  Future<Uint8List?> _bytes(String id) async {
-    final cached = _memory[id];
+  Future<html.Blob?> _file(String id) async {
+    final cached = _sessionFiles[id];
     if (cached != null) return cached;
     try {
       final db = await _open();
-      final request = db
+      final Object? row = await db
           .transaction('tracks', 'readonly')
           .objectStore('tracks')
           .getObject(id);
-      await request.onSuccess.first;
-      final row = request.result;
       if (row is Map) {
-        final bytes = row['bytes'];
-        if (bytes is Uint8List) return _memory[id] = bytes;
-        if (bytes is ByteBuffer) {
-          return _memory[id] = Uint8List.view(bytes);
+        final file = row['file'];
+        if (file is html.Blob) return file;
+        // Earlier imports stored a typed array under 'bytes'.
+        final legacy = row['bytes'];
+        if (legacy is Uint8List || legacy is ByteBuffer) {
+          return html.Blob([legacy]);
         }
       }
     } catch (_) {}
     return null;
   }
 
-  Future<String?> url(String id) async {
+  Future<String?> url(String id) => _ordered(() async {
     final cached = _urls[id];
     if (cached != null) return cached;
-    final bytes = await _bytes(id);
-    if (bytes == null) return null;
-    return _urls[id] = html.Url.createObjectUrl(html.Blob(<Object>[bytes]));
-  }
+    final file = await _file(id);
+    if (file == null) return null;
+    return _urls[id] = html.Url.createObjectUrl(file);
+  });
 
-  Future<void> remove(String id) async {
-    _memory.remove(id);
+  void _revokeUrl(String id) {
     final url = _urls.remove(id);
     if (url != null) html.Url.revokeObjectUrl(url);
+  }
+
+  Future<void> remove(String id) => _ordered(() async {
+    _sessionFiles.remove(id);
+    _revokeUrl(id);
     try {
       final db = await _open();
       await db
@@ -161,19 +174,19 @@ class LocalBlobStore {
           .objectStore('tracks')
           .delete(id);
     } catch (_) {}
-  }
+  });
 
-  Future<void> clear() async {
+  Future<void> clear() => _ordered(() async {
     for (final url in _urls.values) {
       html.Url.revokeObjectUrl(url);
     }
     _urls.clear();
-    _memory.clear();
+    _sessionFiles.clear();
     try {
       final db = await _open();
       await db.transaction('tracks', 'readwrite').objectStore('tracks').clear();
     } catch (_) {}
-  }
+  });
 }
 
 /// Browser library: imported files live in [LocalBlobStore], metadata in
@@ -199,8 +212,7 @@ class LocalLibrary extends ChangeNotifier with BuildSafeNotifier {
   bool get loaded => _loaded;
   bool get verifying => false;
   int get count => _tracks.length;
-  int get availableCount =>
-      _tracks.where((entry) => !entry.missing).length;
+  int get availableCount => _tracks.where((entry) => !entry.missing).length;
   int get totalBytes =>
       _tracks.fold<int>(0, (sum, entry) => sum + (entry.bytes ?? 0));
 
@@ -232,10 +244,10 @@ class LocalLibrary extends ChangeNotifier with BuildSafeNotifier {
     return LocalBlobStore.instance.url(entry.path);
   }
 
-  Future<File?> localFileFor(Track track, {AudioQuality? quality}) async => null;
-  LocalTrack? entryForPath(String path) => _tracks
-      .where((value) => value.path == path)
-      .firstOrNull;
+  Future<File?> localFileFor(Track track, {AudioQuality? quality}) async =>
+      null;
+  LocalTrack? entryForPath(String path) =>
+      _tracks.where((value) => value.path == path).firstOrNull;
   Future<void> remove(LocalTrack entry, {bool deleteFile = false}) async {
     _tracks.remove(entry);
     _tracksRevision++;

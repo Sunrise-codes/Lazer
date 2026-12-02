@@ -16,7 +16,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 class _ToneEngine with AnalysisSampleSource implements AudioEngine {
   _ToneEngine({this.frequency = 1000});
 
-  final double frequency;
+  double frequency;
+  double amplitude = .5;
   double rate = 44100;
   int reads = 0;
   VoidCallback? afterRead;
@@ -32,7 +33,7 @@ class _ToneEngine with AnalysisSampleSource implements AudioEngine {
     reads++;
     final int count = math.min(out.length, 2048);
     for (int index = 0; index < count; index++) {
-      out[index] = .5 * math.sin(2 * math.pi * frequency * index / rate);
+      out[index] = amplitude * math.sin(2 * math.pi * frequency * index / rate);
     }
     afterRead?.call();
     return count;
@@ -157,6 +158,7 @@ Future<void> _mount(
                     key: ValueKey(count),
                     state: state,
                     bandCount: count,
+                    height: count == 3 ? 16 : 20,
                     color: color,
                   ),
               ],
@@ -203,6 +205,28 @@ void main() {
     expect(engine.reads, greaterThanOrEqualTo(3));
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'a beat visibly raises the queue and list bars across the spectrum',
+    (tester) async {
+      final engine = _ToneEngine();
+      final state = _PlaybackState(engine);
+      addTearDown(state.dispose);
+      await _mount(tester, state, bandCounts: [12, 3]);
+      for (final frequency in [110.0, 1000.0, 5800.0]) {
+        engine.frequency = frequency;
+        engine.amplitude = .015;
+        await _frames(tester, 36);
+        final quiet = [_peak(tester), _heights(tester, 1).reduce(math.max)];
+        engine.amplitude = .18;
+        await _frames(tester, 6);
+        for (var i = 0; i < quiet.length; i++) {
+          final peak = _heights(tester, i).reduce(math.max);
+          expect(peak - quiet[i], greaterThan(5), reason: '$frequency Hz');
+        }
+      }
+    },
+  );
 
   testWidgets(
     'a 12-bar header and a later 3-bar row read one window per frame',

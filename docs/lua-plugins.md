@@ -538,15 +538,36 @@ end
 `host.http` 是异步函数，插件调用时可以直接使用返回值；嵌套函数、循环和 `pcall` 均支持等待 HTTP。
 返回 `{status,headers,body}`，其中 body 是字符串，多个 Set-Cookie 用换行分隔。
 `host.crypto` 的 RSA 运算支持 `inputEncoding="utf8"` 和 `reverse=true`，用于原始 RSA
-模幂输入；默认输入为十六进制字符串。AES 支持 CBC/ECB 和 PKCS7 填充。
+模幂输入；默认输入为十六进制字符串。
+
+### AES 与 zlib
+
+Lua 插件调用 `host.crypto`，Wasm 插件向 `lazer.host_call` 的 `crypto` 操作传入相同的参数。桌面端和浏览器端均支持这些操作，无需申请权限。
+
+| `operation` | 输入和返回值 |
+| --- | --- |
+| `aes` | `text` 或 `input` 为明文，返回密文。`decrypt=true` 时传入密文，返回明文。`mode` 可选 `cbc` 或 `ecb`（默认），两者均使用 PKCS7 填充。 |
+| `zlib_deflate` | `inputEncoding` 默认 `utf8`，也支持 `base64` 或 `hex`。`outputEncoding` 默认 `base64`，也支持 `hex`。 |
+| `zlib_inflate` | `inputEncoding` 默认 `base64`，也支持 `hex`。`outputEncoding` 默认 `utf8`，也支持 `base64` 或 `hex`。无效压缩数据返回空字符串。 |
+
+AES 的 `key` 解码后须为 16、24 或 32 字节。CBC 还需要 16 字节的 `iv`。`keyEncoding`、`ivEncoding` 和 `plainEncoding` 分别指定密钥、IV 和明文的编码，均支持 `utf8`（默认）、`base64` 和 `hex`。`encoding` 指定密文的表示方式，可选 `base64`（默认）或 `hex`。
+
+```lua
+-- key_hex 是插件持有的密钥。生成新 IV，随密文一起保存，解密时传回同一个 IV。
+local iv_hex = host.random_hex(16)
+local ciphertext = host.crypto({
+  operation = "aes", mode = "cbc", key = key_hex, keyEncoding = "hex",
+  iv = iv_hex, ivEncoding = "hex", text = "曲目信息"
+})
+
+-- 三个原始字节 00 ff 80，经压缩和解压后仍是相同的字节。
+local packed = host.crypto({operation = "zlib_deflate", input = "00ff80", inputEncoding = "hex"})
+local original = host.crypto({operation = "zlib_inflate", input = packed, outputEncoding = "hex"})
+```
 
 ### 二进制块解密 `host.drm`
 
-`host.crypto` 是按文本设计的：密钥是 UTF-8 字符串、载荷是 base64 或十六进制、AES 一律套
-PKCS7。这对请求签名够用，对媒体数据不行——内容密钥是 16 字节裸数据，载荷是文件里的字节区间，
-而且**绝不能套 PKCS7**：数据本身已经按块对齐，补或去填充会让后面每个样本都错位。
-
-`host.drm` 因此直接按字节工作，不填充、不带编码假设：
+`host.drm` 直接处理媒体样本的字节区间。CBC/ECB 块解密保留原始块长度，CTR 可处理样本末尾的不完整块。
 
 | 操作 | 说明 |
 | --- | --- |

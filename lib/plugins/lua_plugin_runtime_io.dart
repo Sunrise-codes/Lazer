@@ -7,9 +7,7 @@ import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/foundation.dart' show ValueNotifier, visibleForTesting;
-import 'package:pointycastle/export.dart' as pc;
 import 'package:lua_dardo_plus/lua.dart';
 import 'package:path/path.dart' as p;
 
@@ -20,6 +18,7 @@ import 'plugin_event_scheduler.dart';
 import 'plugin_data_access.dart' show pluginFrontendLua;
 import 'plugin_sockets_io.dart';
 import 'plugin_websockets_io.dart';
+import 'crypto_host_api.dart';
 import 'drm_host_api.dart';
 import 'lua_console_evaluator.dart';
 import 'lua_host_pages.dart';
@@ -1203,10 +1202,9 @@ class _PluginHost {
     });
     sync(
       '_crypto',
-      (l) => _crypt(Map<String, dynamic>.from(_read(l, 1) as Map)),
+      (l) => handlePluginCrypto(Map<String, dynamic>.from(_read(l, 1) as Map)),
     );
-    // DRM primitives. Kept off `_crypt` because that table speaks text with
-    // PKCS7 padding, while a media payload must never be padded.
+    // DRM media samples use unpadded block operations.
     //
     // Failures are returned as `{error: "..."}`, not thrown. A Dart exception
     // raised inside a synchronous host binding cannot be caught by the
@@ -1905,172 +1903,6 @@ $luaDevModules
       'headers': responseHeaders,
       'body': utf8.decode(bytes.takeBytes(), allowMalformed: true),
     };
-  }
-
-  Object _crypt(Map<String, dynamic> spec) {
-    final input = (spec['text'] ?? spec['input']) as String? ?? '';
-    switch (spec['operation']) {
-      case 'md5':
-        return crypto.md5.convert(utf8.encode(input)).toString();
-      case 'sha256':
-        return crypto.sha256.convert(utf8.encode(input)).toString();
-      case 'base64':
-        return base64Encode(utf8.encode(input));
-      case 'base64_decode':
-        return utf8.decode(base64Decode(input));
-      case 'sha1':
-        return crypto.sha1.convert(utf8.encode(input)).toString();
-      case 'hmac':
-        final key = utf8.encode(spec['key'] as String? ?? '');
-        final algorithm = (spec['algorithm'] as String? ?? 'sha256')
-            .toLowerCase();
-        final hashAlgorithm = switch (algorithm) {
-          'sha1' => crypto.sha1,
-          'md5' => crypto.md5,
-          _ => crypto.sha256,
-        };
-        return crypto.Hmac(
-          hashAlgorithm,
-          key,
-        ).convert(utf8.encode(input)).toString();
-      case 'xor':
-        final raw = spec['encoding'] == 'hex'
-            ? Uint8List.fromList([
-                for (var i = 0; i < input.length; i += 2)
-                  int.parse(input.substring(i, i + 2), radix: 16),
-              ])
-            : base64Decode(input);
-        final keyBytes = spec['key'] is List
-            ? List<int>.from(spec['key'] as List)
-            : utf8.encode(spec['key'] as String? ?? '');
-        if (keyBytes.isEmpty) return input;
-        final output = Uint8List(raw.length);
-        for (var i = 0; i < raw.length; i++) {
-          output[i] = raw[i] ^ keyBytes[i % keyBytes.length];
-        }
-        return spec['outputEncoding'] == 'hex'
-            ? output.map((b) => b.toRadixString(16).padLeft(2, '0')).join()
-            : (spec['outputEncoding'] == 'utf8'
-                  ? utf8.decode(output, allowMalformed: true)
-                  : base64Encode(output));
-      case 'zlib_inflate':
-        try {
-          final raw = base64Decode(input);
-          return utf8.decode(zlib.decode(raw), allowMalformed: true);
-        } catch (_) {
-          return '';
-        }
-      case 'zlib_deflate':
-        try {
-          return base64Encode(zlib.encode(utf8.encode(input)));
-        } catch (_) {
-          return '';
-        }
-      case 'krc_decode':
-        try {
-          final raw = base64Decode(input);
-          if (raw.length <= 4) return '';
-          const enKey = [
-            64,
-            71,
-            97,
-            119,
-            94,
-            50,
-            116,
-            71,
-            81,
-            54,
-            49,
-            45,
-            206,
-            210,
-            110,
-            105,
-          ];
-          final payload = Uint8List(raw.length - 4);
-          for (var i = 0; i < payload.length; i++) {
-            payload[i] = raw[i + 4] ^ enKey[i % enKey.length];
-          }
-          return utf8.decode(zlib.decode(payload), allowMalformed: true);
-        } catch (_) {
-          return '';
-        }
-      case 'rsa_modpow':
-        final modulus = BigInt.parse(spec['modulus'] as String, radix: 16);
-        final text = spec['reverse'] == true
-            ? input.split('').reversed.join()
-            : input;
-        final hex = spec['inputEncoding'] == 'utf8'
-            ? utf8
-                  .encode(text)
-                  .map((b) => b.toRadixString(16).padLeft(2, '0'))
-                  .join()
-            : text;
-        final value = BigInt.parse(hex, radix: 16);
-        return value
-            .modPow(BigInt.from(spec['exponent'] as int? ?? 65537), modulus)
-            .toRadixString(16)
-            .padLeft(spec['width'] as int? ?? 256, '0');
-      case 'aes':
-        final key = utf8.encode(spec['key'] as String);
-        final cbc = spec['mode'] == 'cbc';
-        final iv = cbc ? utf8.encode(spec['iv'] as String) : null;
-        if (spec['decrypt'] == true) {
-          final bytes = spec['encoding'] == 'hex'
-              ? Uint8List.fromList([
-                  for (var i = 0; i < input.length; i += 2)
-                    int.parse(input.substring(i, i + 2), radix: 16),
-                ])
-              : base64Decode(input);
-          final plain = _aes(bytes, key: key, iv: iv, encrypt: false);
-          return spec['plainEncoding'] == 'base64' ? base64Encode(plain) : utf8.decode(plain);
-        }
-        final bytes = _aes(
-          spec['plainEncoding'] == 'base64' ? base64Decode(input) : Uint8List.fromList(utf8.encode(input)),
-          key: key,
-          iv: iv,
-        );
-        return spec['encoding'] == 'hex'
-            ? bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join()
-            : base64Encode(bytes);
-      default:
-        throw const FormatException('Unknown crypto operation');
-    }
-  }
-
-  /// AES-CBC/ECB with PKCS7, the two modes the Lua `crypto` helper exposes.
-  /// This used to come from the `encrypt` package; pointycastle is the engine
-  /// underneath it and is already in the tree for the network clients.
-  Uint8List _aes(
-    Uint8List input, {
-    required List<int> key,
-    List<int>? iv,
-    bool encrypt = true,
-  }) {
-    final pc.PaddedBlockCipher cipher = pc.PaddedBlockCipherImpl(
-      pc.PKCS7Padding(),
-      iv == null
-          ? pc.ECBBlockCipher(pc.AESEngine())
-          : pc.CBCBlockCipher(pc.AESEngine()),
-    );
-    final pc.CipherParameters parameters = iv == null
-        ? pc.PaddedBlockCipherParameters<
-            pc.CipherParameters,
-            pc.CipherParameters
-          >(pc.KeyParameter(Uint8List.fromList(key)), null)
-        : pc.PaddedBlockCipherParameters<
-            pc.CipherParameters,
-            pc.CipherParameters
-          >(
-            pc.ParametersWithIV(
-              pc.KeyParameter(Uint8List.fromList(key)),
-              Uint8List.fromList(iv),
-            ),
-            null,
-          );
-    cipher.init(encrypt, parameters);
-    return cipher.process(input);
   }
 
   String? _compactCookie(String value) {

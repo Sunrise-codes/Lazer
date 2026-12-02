@@ -107,6 +107,8 @@ main.wasm         # 已编译的 wasm32 二进制，不是 WAT、Base64 或源�
 
 可用的 `host.*` 与 Lua 一致：`http`、`http_json`、`storage_get/set/keys/clear`、`file/files`、`crypto`、`drm`、`socket/socket_server`、`websocket/websocket_server`、`add_setting`、`add_page`/`page`/`pages`/`update_page` 等页面编辑、`add_player_menu_item`、`player_control/player_state/player_queue/player_track/player_lyrics/player_recent`、`colors/set_colors`、`permissions/request_permission`、`library/search/user/native`、`json_encode/json_decode`、`url_encode/url_decode`、`cookie_*`、`now`、`random_hex`、`sleep`、`log`、`resource`。权限规则完全按清单：网络域名、`storage`、`filesystem`、`data` scope 等与 Lua 相同；未声明的调用会得到 `ok:false`。
 
+AES 加解密和 zlib 压缩、解压均使用 `op="crypto"`。例如传入 `{"operation":"zlib_deflate","input":"00ff80","inputEncoding":"hex"}`，取回复的 `value`，即为压缩后数据的 Base64。解压时传 `{"operation":"zlib_inflate","input":"<上一步的 value>","outputEncoding":"hex"}` 可取回 `00ff80`。AES 的 CBC/ECB 模式以及密钥、IV、明文和密文的编码见 [Lua 插件的 AES 与 zlib 参数表](lua-plugins.md#aes-与-zlib)。
+
 浏览器端使用 `WebAssembly.Suspending`（JSPI）挂起有宿主调用的模块，Chrome 137+ / Edge 137+ 已支持；不支持 JSPI 的浏览器只能运行无导入的纯计算模块。
 
 没有导入的模块保持纯计算，与上文一致。

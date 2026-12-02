@@ -44,6 +44,38 @@ void main() {
   });
 
   group('PCM and FFT', () {
+    test(
+      'playback reuses its FFT buffer while snapshots keep their values',
+      () {
+        final fft = RealFFT(16);
+        final tone = List<double>.filled(16, 1);
+        final snapshot = fft.computeMagnitudes(tone);
+        final frame = fft.computeMagnitudes(tone, reuseBuffer: true);
+        expect(frame, snapshot);
+        expect(
+          fft.computeMagnitudes(List.filled(16, 0), reuseBuffer: true),
+          same(frame),
+        );
+        expect(frame, everyElement(0));
+        expect(snapshot.first, greaterThan(0));
+      },
+    );
+
+    test('three display bars include bass, vocals and treble', () {
+      final full = SpectrumBands();
+      final compact = SpectrumBands(bandCount: 3);
+      // One FFT bin in each of the six calibrated ranges, followed by silence.
+      for (final bin in [2, 5, 12, 43, 100, 248, 0]) {
+        final spectrum = List<double>.filled(1024, 0);
+        if (bin != 0) spectrum[bin] = .1;
+        final six = full.stepMagnitudes(spectrum, 1 / 60);
+        final three = compact.stepMagnitudes(spectrum, 1 / 60);
+        expect(three, [
+          for (var i = 0; i < six.length; i += 2) math.max(six[i], six[i + 1]),
+        ]);
+      }
+    });
+
     test('ring buffer returns chronological, zero-padded samples', () {
       final buffer = CircularBuffer(8);
       buffer.push([1, 2, 3]);

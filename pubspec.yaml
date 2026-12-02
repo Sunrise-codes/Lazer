@@ -42,6 +42,7 @@ dependencies:
   screen_retriever: ^0.2.2
 
   # Shared HTTP and cryptographic primitives for sandboxed Lua providers.
+  convert: ^3.1.2
   crypto: ^3.0.6
   http: ^1.2.2
   shared_preferences: ^2.3.3

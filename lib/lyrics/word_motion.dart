@@ -63,24 +63,27 @@ class LyricWordMotion {
     this.glowRadiusEm = 0,
   });
   final double scale, xEm, yEm, glow, glowRadiusEm;
+  static const liftedYEm = -.05;
+
   static double maskBoundary(
     double elapsedMs,
     double durationMs,
     double textWidth,
-  ) => elapsedMs / math.max(1, durationMs) * textWidth;
+  ) => elapsedMs / (durationMs > 0 ? durationMs : 1) * textWidth;
+
+  // A held syllable reaches its floating position early in the sweep.
+  static double _riseProgress(double elapsedMs, double sweepMs) =>
+      (elapsedMs / sweepMs.clamp(.001, 180.0)).clamp(0.0, 1.0);
 
   static LyricWordMotion ordinary(double elapsedMs, double durationMs) =>
       LyricWordMotion(
         yEm:
-            -.05 *
-            _bezier(
-              (elapsedMs / math.max(1000, durationMs)).clamp(0.0, 1.0),
-              0,
-              0,
-              .58,
-              1,
-            ),
+            liftedYEm *
+            _bezier(_riseProgress(elapsedMs, durationMs), 0, 0, .58, 1),
       );
+
+  static double releaseMs(double wordMs, {required bool last}) =>
+      math.max(1000.0, wordMs) * (last ? .6 : .5);
 
   static LyricWordMotion emphasized(
     double elapsedMs,
@@ -90,38 +93,53 @@ class LyricWordMotion {
     bool last = false,
     bool holdFloat = false,
   }) {
-    var du = math.max(1000.0, durationMs);
+    final span = math.max(1.0, durationMs) / math.max(1, count);
+    return emphasizedGlyph(
+      elapsedMs - index * span,
+      span,
+      durationMs,
+      last: last,
+      holdFloat: holdFloat,
+      horizontalBias: count / 2 - index,
+    );
+  }
+
+  static LyricWordMotion emphasizedGlyph(
+    double elapsedMs,
+    double sweepMs,
+    double wordMs, {
+    required bool last,
+    bool holdFloat = false,
+    double horizontalBias = 0,
+  }) {
+    final du = math.max(1000.0, wordMs);
     var amount = du / 2000, blur = du / 3000;
     amount = (amount > 1 ? math.sqrt(amount) : amount * amount * amount) * .6;
     blur = (blur > 1 ? math.sqrt(blur) : blur * blur * blur) * .5;
     if (last) {
       amount *= 1.6;
       blur *= 1.5;
-      du *= 1.2;
     }
     amount = math.min(1.2, amount);
     blur = math.min(.8, blur);
-    final delay = du / 2.5 / math.max(1, count) * index;
-    final emp = _sample32((elapsedMs - delay) / du, _emphasisSamples);
+    // Keep the emphasis swell across the sung interval, then release the glyph.
+    final releasePhase =
+        .5 + .5 * (elapsedMs - sweepMs) / releaseMs(wordMs, last: last);
+    final singing = elapsedMs < sweepMs;
+    final emp = _sample32(
+      singing ? .5 * elapsedMs / sweepMs : releasePhase,
+      _emphasisSamples,
+    );
     final float = _sample32(
-      (elapsedMs - delay + 400) / (du * 1.4),
+      singing ? .5 * _riseProgress(elapsedMs, sweepMs) : releasePhase,
       _floatSamples,
     );
     return LyricWordMotion(
       scale: 1 + emp * .1 * amount,
-      xEm: -emp * .03 * amount * (count / 2 - index),
-      // Ordinary words rise monotonically to the float target instead of
-      // peaking with the emphasis curve and drifting back to the baseline.
+      xEm: -emp * .03 * amount * horizontalBias,
       yEm: holdFloat
-          ? -.05 *
-                _bezier(
-                  ((elapsedMs - delay) / du).clamp(0.0, 1.0),
-                  0,
-                  0,
-                  .58,
-                  1,
-                )
-          : -emp * .025 * amount - float * .05,
+          ? ordinary(elapsedMs, sweepMs).yEm
+          : -emp * .025 * amount + float * liftedYEm,
       glow: emp * blur,
       glowRadiusEm: math.min(.3, blur * .3),
     );

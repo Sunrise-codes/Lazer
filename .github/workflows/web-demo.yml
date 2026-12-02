@@ -52,7 +52,7 @@ jobs:
         run: node --test ci/vercel-web/*.test.js
       - name: Build the browser bundle
         run: >-
-          flutter build web --release --no-web-resources-cdn
+          flutter build web --release --no-pub --no-wasm-dry-run --no-web-resources-cdn
           --dart-define=LAZER_COMMIT=${{ github.sha }}
           --dart-define=LAZER_VERSION=${{ env.LAZER_VERSION }}
       - name: Check the bundle is self-contained
@@ -82,6 +82,7 @@ jobs:
           printf '{"projectId":"%s","orgId":"%s"}' "$VERCEL_PROJECT_ID" "$VERCEL_ORG_ID" > .vercel/project.json
           cat .vercel/project.json
       - name: Deploy the prebuilt output
+        id: deploy
         if: github.event_name != 'pull_request'
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
@@ -93,8 +94,9 @@ jobs:
           fi
           npx --yes --package "vercel@${VERCEL_CLI_VERSION}" \
             vercel deploy --prebuilt --prod --yes --token "$VERCEL_TOKEN"
+          echo "deployed=true" >> "$GITHUB_OUTPUT"
       - name: Note the deployed address
-        if: github.event_name != 'pull_request'
+        if: steps.deploy.outputs.deployed == 'true'
         run: |
           echo "https://player.naominet.dev" >> "$GITHUB_STEP_SUMMARY"
           # The custom domain is assigned to the lazer_demo project, so a

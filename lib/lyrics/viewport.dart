@@ -8,6 +8,7 @@ import 'package:lazer_nextgen/theme/app_palette.dart';
 import '../l10n/app_localizations.dart';
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/gestures.dart';
@@ -68,6 +69,7 @@ class _LyricViewportState extends State<LyricViewport>
   );
   final ValueNotifier<int> _frames = BuildSafeValueNotifier(0);
   final ValueNotifier<int> _emphasisFrames = BuildSafeValueNotifier(0);
+  final ValueNotifier<int> _wordFrames = ValueNotifier(0);
   final Stopwatch _wall = Stopwatch()..start();
   List<LyricLine> _lines = [];
   List<LyricLine>? _sourceLines;
@@ -78,14 +80,14 @@ class _LyricViewportState extends State<LyricViewport>
   List<double> _interludePresence = [];
   List<Duration?> _retainedInterludePositions = [];
   bool _hasWordTimings = false;
-  List<Duration> _wordMotionEnds = const [];
+  LyricLine? _motionLine;
+  Duration _motionEnd = Duration.zero;
   List<LyricSpring> _ys = [];
   List<LyricSpring> _scales = [];
   List<double> _heights = [];
   List<double> _prefix = [];
   double _rowUnit = 0;
   final Map<int, Widget> _rowCache = <int, Widget>{};
-  List<ValueNotifier<int>> _rowFrames = const <ValueNotifier<int>>[];
   Size _size = Size.zero;
   double get _gutter =>
       math.min(LyricEdgeFade.horizontalExtent, _size.width * 0.1);
@@ -200,9 +202,7 @@ class _LyricViewportState extends State<LyricViewport>
     }
     _frames.value++;
     _emphasisFrames.value++;
-    if (_active >= 0 && _active < _rowFrames.length) {
-      _rowFrames[_active].value++;
-    }
+    _wordFrames.value++;
     _updateBlur();
   }
 
@@ -368,9 +368,7 @@ class _LyricViewportState extends State<LyricViewport>
     if ((_hasWordTimings || _activeInterlude) &&
         !widget.state.playing &&
         precise != _lastLanePosition) {
-      if (_active >= 0 && _active < _rowFrames.length) {
-        _rowFrames[_active].value++;
-      }
+      _wordFrames.value++;
     }
     _lastLanePosition = precise;
     // The intensity slider lives on another page; repaint the rows now so the
@@ -442,10 +440,15 @@ class _LyricViewportState extends State<LyricViewport>
     }
   }
 
-  bool get _activeWordMotion =>
-      _active >= 0 &&
-      _active < _wordMotionEnds.length &&
-      _paintPosition < _wordMotionEnds[_active];
+  bool get _activeWordMotion {
+    if (_active < 0 || _active >= _lines.length) return false;
+    final line = _lines[_active];
+    if (!identical(line, _motionLine)) {
+      _motionLine = line;
+      _motionEnd = lyricWordMotionEnd(line);
+    }
+    return _paintPosition < _motionEnd;
+  }
 
   bool get _activeInterlude =>
       _active >= 0 &&
@@ -468,26 +471,25 @@ class _LyricViewportState extends State<LyricViewport>
   }
 
   void _rebuildPrefixes() {
+    final length = _baseHeights.length;
+    if (_heights.length != length) {
+      _heights = Float64List(length);
+      _prefix = Float64List(length);
+    }
     var sum = 0.0;
-    _heights = [
-      for (var i = 0; i < _baseHeights.length; i++)
-        _baseHeights[i] * _presence(i),
-    ];
-    _prefix = [
-      for (final height in _heights)
-        (() {
-          final y = sum;
-          sum += height;
-          return y;
-        })(),
-    ];
-    final ordinaryHeights = [
-      for (var i = 0; i < _baseHeights.length; i++)
-        if (_lines[i].text.trim().isNotEmpty) _baseHeights[i],
-    ];
-    _rowUnit = ordinaryHeights.isEmpty
-        ? 0
-        : ordinaryHeights.reduce((a, b) => a + b) / ordinaryHeights.length;
+    var ordinaryHeight = 0.0;
+    var ordinaryCount = 0;
+    for (var i = 0; i < length; i++) {
+      _prefix[i] = sum;
+      final height = _baseHeights[i];
+      _heights[i] = height * _presence(i);
+      sum += _heights[i];
+      if (_lines[i].text.trim().isNotEmpty) {
+        ordinaryHeight += height;
+        ordinaryCount++;
+      }
+    }
+    _rowUnit = ordinaryCount == 0 ? 0 : ordinaryHeight / ordinaryCount;
   }
 
   void _tick(Duration elapsed) {
@@ -516,9 +518,6 @@ class _LyricViewportState extends State<LyricViewport>
       _interludePresence[i] = next;
       presenceChanged = presenceChanged || next != old;
       interludesMoving = interludesMoving || next != target;
-      if (next != old || next > 0 && widget.state.playing) {
-        _rowFrames[i].value++;
-      }
     }
     if (presenceChanged) {
       _rebuildPrefixes();
@@ -551,12 +550,7 @@ class _LyricViewportState extends State<LyricViewport>
       }
       if (_offset == previous) _velocity = 0;
     }
-    // `_lines`, `_hasWordTimings` and the row springs still describe the
-    // previous song while this one is loading or has no lyrics at all, because
-    // `build` short-circuits before `_layout` can refresh them. Without this
-    // test the engine keeps a full-rate ticker -- and a native playhead read
-    // every frame -- for the whole track while the pane only shows a spinner or
-    // "纯音乐".
+    // A playback notification can arrive before the new sheet has built.
     final bool sheetIsLive =
         widget.state.lyrics.isNotEmpty &&
         identical(_sourceLines, widget.state.lyrics);
@@ -582,11 +576,13 @@ class _LyricViewportState extends State<LyricViewport>
     // an outgoing row is carried by its ColorFiltered parent, while its word
     // painter is already static, so waking that row's boundary only adds a
     // second lyric raster during every line handoff.
-    final bool wordFrame = widget.state.playing && _hasWordTimings;
-    for (var i = 0; i < _rowFrames.length && i < _scales.length; i++) {
-      if (i == _active && (wordFrame || !_scales[i].arrived)) {
-        _rowFrames[i].value++;
-      }
+    if (presenceChanged ||
+        (_active >= 0 &&
+            _active < _scales.length &&
+            (!_scales[_active].arrived ||
+                widget.state.playing &&
+                    (_hasWordTimings || _activeInterlude)))) {
+      _wordFrames.value++;
     }
     // Word highlights repaint their own boundary. Once positions settle,
     // rebuilding the whole stack every vsync adds layout and semantics work
@@ -841,11 +837,10 @@ class _LyricViewportState extends State<LyricViewport>
         widget.state.lyrics,
         widget.state.current?.duration ?? Duration.zero,
       );
-      _wordMotionEnds = [for (final line in _lines) lyricWordMotionEnd(line)];
-      _interludePresence = [for (final _ in _lines) 0];
+      _hasWordTimings = _lines.any((line) => line.words.isNotEmpty);
+      _interludePresence = Float64List(_lines.length);
       _retainedInterludePositions = [for (final _ in _lines) null];
     }
-    _hasWordTimings = _lines.any((line) => line.words.isNotEmpty);
     _paintPosition = widget.state.precisePosition;
     _active = _activeAt(_paintPosition);
     if (needsMeasure) {
@@ -884,14 +879,6 @@ class _LyricViewportState extends State<LyricViewport>
               stiffness: 100,
             ),
           ),
-      ];
-      for (final notifier in _rowFrames) {
-        notifier.dispose();
-      }
-      // These listeners only repaint word/interlude CustomPainters. Keep them
-      // synchronous; the widget-building frame lanes above are build safe.
-      _rowFrames = [
-        for (var i = 0; i < _lines.length; i++) ValueNotifier<int>(0),
       ];
       _manual = _selection.active;
     }
@@ -1189,9 +1176,6 @@ class _LyricViewportState extends State<LyricViewport>
 
   Widget _rowBody(int index, double selected) {
     final focused = index == _active;
-    final Listenable rowFrames = index < _rowFrames.length
-        ? _rowFrames[index]
-        : _frames;
     if (_lines[index].text.trim().isEmpty) {
       return SizedBox(
         width: _textWidth,
@@ -1200,7 +1184,7 @@ class _LyricViewportState extends State<LyricViewport>
           line: _lines[index],
           position: () => _interludePosition(index),
           presence: () => _presence(index),
-          repaint: rowFrames,
+          repaint: _wordFrames,
           diameter: widget.state.lyricFontSize * _theme.lyricFontScale * .3,
           // 颜色在组件内部按当前画布解（line_content.lyricCanvasInk），
           // 不要在这里算好传进去：这一整行 Widget 会被 _rowCache 缓存，
@@ -1253,7 +1237,7 @@ class _LyricViewportState extends State<LyricViewport>
                 active: focused,
                 emphasis: emphasis,
                 position: () => _paintPosition,
-                repaint: rowFrames,
+                repaint: _wordFrames,
               ),
             ),
           ),
@@ -1361,6 +1345,26 @@ class _LyricViewportState extends State<LyricViewport>
 
   @override
   Widget build(BuildContext context) {
+    if (widget.state.lyrics.isEmpty && _lines.isNotEmpty) {
+      _heightGeneration++;
+      _ticker?.stop();
+      _sourceLines = widget.state.lyrics;
+      _layoutTrackId = widget.state.current?.id;
+      _timelineDuration = widget.state.current?.duration;
+      _active = -1;
+      _motionLine = null;
+      _hasWordTimings = false;
+      _lines = const [];
+      _ys = const [];
+      _scales = const [];
+      _baseHeights = const [];
+      _heightMeasured = const [];
+      _interludePresence = const [];
+      _retainedInterludePositions = const [];
+      _heights = const [];
+      _prefix = const [];
+      _rowCache.clear();
+    }
     if (widget.state.lyricsLoading) {
       return const Center(child: CircularProgressIndicator(strokeWidth: 2));
     }
@@ -1567,9 +1571,7 @@ class _LyricViewportState extends State<LyricViewport>
     WidgetsBinding.instance.removeObserver(this);
     _wall.stop();
     _resume?.cancel();
-    for (final notifier in _rowFrames) {
-      notifier.dispose();
-    }
+    _wordFrames.dispose();
     _copiedTimer?.cancel();
     widget.state.all.removeListener(_onLane);
     widget.seekEnabled?.removeListener(_seekAvailabilityChanged);

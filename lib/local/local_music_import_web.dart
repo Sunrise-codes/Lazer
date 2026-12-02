@@ -1,6 +1,5 @@
 // ignore_for_file: deprecated_member_use, avoid_web_libraries_in_flutter
 import 'dart:html' as html;
-import 'dart:typed_data';
 
 import 'package:file_selector/file_selector.dart';
 
@@ -77,22 +76,6 @@ class LocalMusicImporter {
     return files == null ? const <html.File>[] : files.toList();
   }
 
-  Future<Uint8List> _read(html.File file) async {
-    final reader = html.FileReader();
-    reader.readAsArrayBuffer(file);
-    await reader.onLoadEnd.first;
-    final result = reader.result;
-    if (result is Uint8List) return result;
-    if (result is ByteBuffer) return Uint8List.view(result);
-    if (result is ByteData) {
-      return result.buffer.asUint8List(
-        result.offsetInBytes,
-        result.lengthInBytes,
-      );
-    }
-    throw FormatException('无法读取 ${file.name}');
-  }
-
   Future<LocalImportResult> importInto(LocalLibrary library) async {
     // The browser chooser returns the files themselves; there are no paths
     // to reopen, so the picker is consulted exactly once.
@@ -110,13 +93,12 @@ class LocalMusicImporter {
     final entries = <LocalTrack>[];
     for (final file in files) {
       try {
-        final Uint8List bytes = await _read(file);
-        if (bytes.isEmpty) {
+        if (file.size == 0) {
           failed++;
           continue;
         }
-        final id = localTrackIdForPath('${file.name}:${bytes.length}');
-        await LocalBlobStore.instance.put(id, bytes);
+        final id = localTrackIdForPath('${file.name}:${file.size}');
+        await LocalBlobStore.instance.put(id, file);
         final title = _titleOf(file.name);
         final entry = LocalTrack(
           track: Track(
@@ -132,7 +114,7 @@ class LocalMusicImporter {
           source: LocalTrackSource.scan,
           modifiedAt: DateTime.now(),
           addedAt: DateTime.now(),
-          bytes: bytes.length,
+          bytes: file.size,
         );
         if (library.entryForPath(id) != null) {
           skipped++;

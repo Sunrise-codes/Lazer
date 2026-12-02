@@ -387,7 +387,11 @@ class RealFFT {
   final Float64List _imag;
   final Float64List _mags;
 
-  List<double> computeMagnitudes(List<double> samples) {
+  /// With [reuseBuffer], the result is valid until the next transform.
+  List<double> computeMagnitudes(
+    List<double> samples, {
+    bool reuseBuffer = false,
+  }) {
     if (samples.length < fftSize) return const <double>[];
     for (int i = 0; i < fftSize; i++) {
       final int index = _bitReverse[i];
@@ -424,7 +428,7 @@ class RealFFT {
       _mags[k] =
           2.0 * math.sqrt(_real[k] * _real[k] + _imag[k] * _imag[k]) * scale;
     }
-    return List<double>.of(_mags);
+    return reuseBuffer ? _mags : List<double>.of(_mags);
   }
 
   static List<double> bands(
@@ -541,7 +545,7 @@ class SpectrumChain {
     _slow = List<double>.filled(count, 0);
     output
       ..clear()
-      ..addAll(List<double>.filled(count, 0));
+      ..addAll(List<double>.filled(bandCount.clamp(1, count), 0));
   }
 
   List<double> step(
@@ -554,37 +558,27 @@ class SpectrumChain {
     if (profile != null && !identical(profile, _profile)) {
       updateProfile(profile);
     }
-    final int count = output.length;
-    if (count == 0) return output;
-    final List<double> value = List<double>.filled(count, 0);
-    for (int i = 0; i < count; i++) {
-      final double energy = i < acc.length ? acc[i] : 0;
-      final double raw = energy * gain[i];
-      value[i] = math
-          .pow(math.max(0.0, raw), exponent[i])
-          .toDouble()
-          .clamp(0.0, 1.0)
-          .toDouble();
-    }
     final double stepDt = dt.clamp(0.001, 0.2).toDouble();
     final double alpha =
         1.0 - math.exp(-stepDt / math.max(1e-6, _profile.slowTau));
-    for (int i = 0; i < count; i++) {
-      _slow[i] += (value[i] - _slow[i]) * alpha;
-    }
-
-    final List<double> smoothed = List<double>.filled(count, 0);
-    for (int k = 0; k < _profile.referenceKernel.length; k++) {
-      final List<double> source = _history[math.min(k, 2)];
-      final double weight = _profile.referenceKernel[k];
-      for (int i = 0; i < count; i++) {
-        smoothed[i] += weight * source[i];
-      }
-    }
     final double low = _profile.deadbandLow * math.max(0.0, noiseGateScale);
     final double high = _profile.deadbandHigh * math.max(0.0, noiseGateScale);
+    final count = _slow.length;
+    final oldest = _history.last;
+    output.fillRange(0, output.length, 0);
     for (int i = 0; i < count; i++) {
-      final double rise = math.max(0.0, value[i] - smoothed[i]);
+      final energy = i < acc.length ? acc[i] : 0.0;
+      final value = math
+          .pow(math.max(0.0, energy * gain[i]), exponent[i])
+          .clamp(0.0, 1.0)
+          .toDouble();
+      _slow[i] += (value - _slow[i]) * alpha;
+      var smoothed = 0.0;
+      for (var k = 0; k < _profile.referenceKernel.length; k++) {
+        smoothed += _profile.referenceKernel[k] * _history[math.min(k, 2)][i];
+      }
+      oldest[i] = value;
+      final double rise = math.max(0.0, value - smoothed);
       final double gate = (1.0 - _slow[i] / math.max(1e-6, _profile.gateLow))
           .clamp(0.0, 1.0)
           .toDouble();
@@ -593,11 +587,15 @@ class SpectrumChain {
       final double shape = high > low
           ? ((rise - low) / (high - low)).clamp(0.0, 1.0).toDouble()
           : 1.0;
-      output[i] = (value[i] + amount * rise * shape).clamp(0.0, 1.0).toDouble();
+      final level = (value + amount * rise * shape).clamp(0.0, 1.0);
+      // A compact indicator still represents the whole spectrum. Each bar
+      // follows the strongest calibrated band in its frequency range.
+      final bar = i * output.length ~/ count;
+      output[bar] = math.max(output[bar], level);
     }
     _history[2] = _history[1];
     _history[1] = _history[0];
-    _history[0] = value;
+    _history[0] = oldest;
     return output;
   }
 
@@ -651,12 +649,13 @@ class SpectrumBands {
   TuningProfile tuningProfile;
   late final BandLayout _layout;
   late final BandLayout _baseLayout;
+  late final List<double> _densityScale = _layout.densityScale;
   late final SpectrumChain _chain;
 
   List<double> stepMagnitudes(List<double> magnitudes, double dt) {
     if (magnitudes.isEmpty) {
       return _chain.step(
-        List<double>.filled(bandCount, 0),
+        const [],
         dt,
         reactivity: reactivity,
         noiseGateScale: noiseGateScale,
@@ -684,7 +683,6 @@ class SpectrumBands {
         _layout,
         cleanAssignment: true,
       );
-      final List<double> weights = _layout.densityScale;
       accumulators = List<double>.filled(_layout.count, 0);
       for (int i = 0; i < _layout.count; i++) {
         final int p = _layout.parent[i].clamp(0, 5).toInt();
@@ -692,7 +690,7 @@ class SpectrumBands {
         accumulators[i] =
             _layout.isWholeParentBand(i, baseEdges: tuningProfile.baseEdges)
             ? coarse[p]
-            : rows[i] * weights[i] / scale * tuningProfile.subBandTrim;
+            : rows[i] * _densityScale[i] / scale * tuningProfile.subBandTrim;
       }
     }
     if (inputGain != 1.0) {
@@ -729,8 +727,10 @@ class SpectrumAnalyzer extends SpectrumBands {
 
   void pushSamples(List<double> samples) => _buffer.push(samples);
 
-  List<double> step(double dt) =>
-      stepMagnitudes(_fft.computeMagnitudes(_buffer.snapshot()), dt);
+  List<double> step(double dt) => stepMagnitudes(
+    _fft.computeMagnitudes(_buffer.snapshot(), reuseBuffer: true),
+    dt,
+  );
 
   @override
   void reset() {

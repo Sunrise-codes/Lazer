@@ -93,7 +93,7 @@ BEGIN
             VALUE "FileDescription", "lazer_nextgen" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "lazer_nextgen" "\0"
-            VALUE "LegalCopyright", "© 2026 Sunrising Industries Ltd(UK). All rights reserved." "\0"
+            VALUE "LegalCopyright", "© 2026 SUNRISING INDUSTRIES LTD. All rights reserved." "\0"
             VALUE "OriginalFilename", "lazer_nextgen.exe" "\0"
             VALUE "ProductName", "lazer_nextgen" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"

@@ -314,14 +314,16 @@ static char kItemObservation;
 
     // Some network items ignore audioMix. Make one attempt for this track;
     // they produce no samples and don't retry on each Dart poll.
-    MTAudioProcessingTapCallbacks callbacks = {
-        .version = kMTAudioProcessingTapCallbacksVersion_0,
-        .init = TapInit,
-        .finalize = TapFinalize,
-        .prepare = TapPrepare,
-        .unprepare = TapUnprepare,
-        .process = TapProcess,
-    };
+    // MediaToolbox packs these pointers on 4-byte boundaries. Fill them at
+    // runtime so the arm64 linker doesn't need fixups in a packed constant.
+    MTAudioProcessingTapCallbacks callbacks;
+    callbacks.version = kMTAudioProcessingTapCallbacksVersion_0;
+    callbacks.clientInfo = NULL;
+    callbacks.init = TapInit;
+    callbacks.finalize = TapFinalize;
+    callbacks.prepare = TapPrepare;
+    callbacks.unprepare = TapUnprepare;
+    callbacks.process = TapProcess;
     MTAudioProcessingTapRef tap = NULL;
     if (MTAudioProcessingTapCreate(kCFAllocatorDefault, &callbacks,
                                   kMTAudioProcessingTapCreationFlag_PreEffects, &tap) != noErr) return;

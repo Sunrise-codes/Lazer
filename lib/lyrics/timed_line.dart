@@ -9,32 +9,27 @@ import '../data/lyrics.dart';
 final _cjk = RegExp(r'[぀-ヿ㐀-鿿가-힯]');
 
 bool _emphasizesWord(LyricWord word) {
+  if (word.duration < const Duration(seconds: 1)) return false;
+  if (_cjk.hasMatch(word.text)) return true;
   final length = word.text.trim().characters.length;
-  return word.duration >= const Duration(milliseconds: 1000) &&
-      (_cjk.hasMatch(word.text) || length > 1 && length <= 7);
+  return length > 1 && length <= 7;
 }
 
-double _wordSettlingMs(double durationMs, bool emphasized, bool last) =>
-    math.max(1000, durationMs) * (last ? 1.2 : 1) * (emphasized ? 2 : 1);
+double _sungMs(LyricWord word) =>
+    math.max(1.0, word.duration.inMicroseconds / 1000);
 
-/// Includes the trailing float and glyph stagger after the sung word ends.
-/// Both lyric hosts use the painter's settling bound to stop idle frames.
+/// The last highlighted glyph of each word finishes its sweep at the word end.
+/// Both lyric hosts keep repainting through the release of an emphasized glyph.
 Duration lyricWordMotionEnd(LyricLine line) {
   var end = Duration.zero;
   for (var i = 0; i < line.words.length; i++) {
     final word = line.words[i];
+    final sungMs = _sungMs(word);
+    final release = _emphasizesWord(word)
+        ? LyricWordMotion.releaseMs(sungMs, last: i == line.words.length - 1)
+        : 0.0;
     final until =
-        word.start +
-        Duration(
-          microseconds:
-              (_wordSettlingMs(
-                        word.duration.inMicroseconds / 1000,
-                        _emphasizesWord(word),
-                        i == line.words.length - 1,
-                      ) *
-                      1000)
-                  .ceil(),
-        );
+        word.start + Duration(microseconds: ((sungMs + release) * 1000).ceil());
     if (until > end) end = until;
   }
   return end;
@@ -67,20 +62,6 @@ class TimedLyricText extends StatefulWidget {
 class _TimedLyricTextState extends State<TimedLyricText> {
   _WordLayout? _layout;
   Object? _layoutKey;
-  _WordLayout? _scheduledPreparation;
-
-  void _scheduleWordPreparation(_WordLayout layout) {
-    if (layout.wordsPrepared) return;
-    if (identical(_scheduledPreparation, layout)) return;
-    _scheduledPreparation = layout;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (identical(_scheduledPreparation, layout)) {
-        _scheduledPreparation = null;
-      }
-      if (!mounted || !identical(_layout, layout)) return;
-      layout.prepareWords();
-    });
-  }
 
   @override
   void dispose() {
@@ -116,7 +97,7 @@ class _TimedLyricTextState extends State<TimedLyricText> {
           );
           _layoutKey = key;
         }
-        _scheduleWordPreparation(_layout!);
+        if (!widget.active) _layout!.releaseEffects();
         return Semantics(
           label: widget.line.text,
           child: ExcludeSemantics(
@@ -125,9 +106,9 @@ class _TimedLyricTextState extends State<TimedLyricText> {
               painter: _WordPainter(
                 layout: _layout!,
                 position: widget.position,
-                emphasis: widget.emphasis ?? () => widget.active ? 1.0 : 0.0,
+                emphasis: widget.emphasis,
                 animateWords: widget.active,
-                repaint: widget.repaint,
+                repaint: widget.active ? widget.repaint : null,
               ),
             ),
           ),
@@ -137,48 +118,22 @@ class _TimedLyricTextState extends State<TimedLyricText> {
   }
 }
 
-class _Segment {
-  const _Segment(
-    this.character,
-    this.count,
-    this.rect,
-    this.wordLeft,
-    this.consumed,
-    this.totalWidth,
-    this.startMs,
-    this.durationMs,
-    this.emphasized,
-    this.last,
-  );
-  final int character, count;
-  final Rect rect;
-  final double wordLeft, consumed, totalWidth, startMs, durationMs;
-  final bool emphasized, last;
-}
-
-class _Word {
-  const _Word({
+class _Glyph {
+  const _Glyph({
+    required this.direction,
+    required this.clip,
     required this.startMs,
-    required this.durationMs,
-    required this.emphasized,
+    required this.sweepMs,
+    required this.settledMs,
+    required this.emphasisMs,
     required this.last,
-    required this.segments,
-    required this.ordinaryClip,
-    required this.highlightCompleteMs,
   });
 
-  final double startMs;
-  final double durationMs;
-  final bool emphasized;
+  final TextDirection direction;
+  final Rect clip;
+  final double startMs, sweepMs, settledMs;
+  final double? emphasisMs;
   final bool last;
-  final List<_Segment> segments;
-  final Path? ordinaryClip;
-  final double highlightCompleteMs;
-
-  /// The emphasized motion includes per-glyph stagger and a trailing float.
-  /// Two durations cover both, including the special treatment for the last
-  /// word, after which its glyphs are static and can be painted as one clip.
-  double get settledAtMs => _wordSettlingMs(durationMs, emphasized, last);
 }
 
 class _WordLayout {
@@ -192,127 +147,19 @@ class _WordLayout {
     this.maxLines,
     this.textAlign,
   ) {
-    bright = TextPainter(
-      text: TextSpan(text: line.text, style: style),
-      textDirection: TextDirection.ltr,
-      textScaler: scaler,
-      locale: locale,
-      maxLines: maxLines,
-      textAlign: textAlign,
-      ellipsis: maxLines == null ? null : "…",
-    )..layout(maxWidth: width);
+    bright = _paragraph(style, maxLines);
     fontSize = scaler.scale(style.fontSize ?? 22);
   }
 
-  // Off-focus rows need one paragraph, not a dim paragraph and a selection
-  // box for every grapheme. Materialize those only when word effects paint.
-  bool get wordsPrepared => _dim != null;
-
-  void prepareWords() {
-    if (_dim != null) return;
-    _dim = TextPainter(
-      text: TextSpan(
-        text: line.text,
-        style: style.copyWith(
-          color: (style.color ?? Colors.black).withValues(alpha: .28),
-        ),
-      ),
-      textDirection: TextDirection.ltr,
-      textScaler: scaler,
-      locale: locale,
-      maxLines: maxLines,
-      textAlign: textAlign,
-      ellipsis: maxLines == null ? null : "…",
-    )..layout(maxWidth: width);
-    var offset = 0;
-    for (var wi = 0; wi < line.words.length; wi++) {
-      final word = line.words[wi];
-      final double startMs = word.start.inMicroseconds / 1000;
-      final double durationMs = word.duration.inMicroseconds / 1000;
-      final chars = word.text.characters.toList();
-      final bool emphasized = _emphasizesWord(word);
-      final List<_Segment> wordSegments = <_Segment>[];
-      final rects = bright
-          .getBoxesForSelection(
-            TextSelection(
-              baseOffset: offset,
-              extentOffset: offset + word.text.length,
-            ),
-          )
-          .map((box) => box.toRect())
-          .toList();
-      final totalWidth = rects.fold<double>(0, (sum, rect) => sum + rect.width);
-      final ordinaryClip = emphasized ? null : Path();
-      var highlightCompleteMs = 0.0;
-      for (var ci = 0; ci < chars.length; ci++) {
-        final end = offset + chars[ci].length;
-        for (final box in bright.getBoxesForSelection(
-          TextSelection(baseOffset: offset, extentOffset: end),
-        )) {
-          if (box.right > box.left) {
-            final rect = box.toRect();
-            final glyphClip = Rect.fromLTRB(
-              rect.left,
-              rect.top - fontSize * .15,
-              rect.right,
-              rect.bottom + fontSize * .15,
-            );
-            baseClip.addRect(glyphClip);
-            var consumed = 0.0;
-            var wordLeft = rect.left;
-            for (final part in rects) {
-              if ((part.top - rect.top).abs() < 1 &&
-                  rect.left >= part.left - 1 &&
-                  rect.right <= part.right + 1) {
-                wordLeft = part.left;
-                break;
-              }
-              consumed += part.width;
-            }
-            if (ordinaryClip != null) {
-              ordinaryClip.addRect(glyphClip);
-              // The mask has a soft edge extending past the word boundary.
-              // Wait until that edge clears every wrapped glyph before
-              // replacing its per-glyph clips with the shared word clip.
-              final fade = math.max(1.0, rect.height * .5);
-              highlightCompleteMs = math.max(
-                highlightCompleteMs,
-                (rect.right + fade / 2 - wordLeft + consumed) *
-                    math.max(1, durationMs) /
-                    totalWidth,
-              );
-            }
-            wordSegments.add(
-              _Segment(
-                ci,
-                chars.length,
-                rect,
-                wordLeft,
-                consumed,
-                totalWidth,
-                startMs,
-                durationMs,
-                emphasized,
-                wi == line.words.length - 1,
-              ),
-            );
-          }
-        }
-        offset = end;
-      }
-      words.add(
-        _Word(
-          startMs: startMs,
-          durationMs: durationMs,
-          emphasized: emphasized,
-          last: wi == line.words.length - 1,
-          segments: wordSegments,
-          ordinaryClip: ordinaryClip,
-          highlightCompleteMs: highlightCompleteMs,
-        ),
-      );
-    }
-  }
+  TextPainter _paragraph(TextStyle textStyle, int? lines) => TextPainter(
+    text: TextSpan(text: line.text, style: textStyle),
+    textDirection: TextDirection.ltr,
+    textScaler: scaler,
+    locale: locale,
+    maxLines: lines,
+    textAlign: textAlign,
+    ellipsis: lines == null ? null : '…',
+  )..layout(maxWidth: width);
 
   final LyricLine line;
   final TextStyle style;
@@ -321,14 +168,126 @@ class _WordLayout {
   final Locale? locale;
   final TextAlign textAlign;
   late final TextPainter bright;
-  TextPainter? _dim;
-  TextPainter get dim => _dim!;
   late final double fontSize;
-  final List<_Word> words = <_Word>[];
-  late final Path baseClip = Path();
-  Path settledEmphasized = Path();
-  Path settledOrdinary = Path();
-  final List<_Word> animatingWords = <_Word>[];
+  _WordEffects? _effects;
+
+  _WordEffects get effects => _effects ??= _WordEffects(this);
+
+  void releaseEffects() {
+    _effects?.dim.dispose();
+    _effects = null;
+  }
+
+  void dispose() {
+    releaseEffects();
+    bright.dispose();
+  }
+}
+
+class _WordEffects {
+  _WordEffects(_WordLayout layout) {
+    dim = layout._paragraph(
+      layout.style.copyWith(
+        color: (layout.style.color ?? Colors.black).withValues(alpha: .28),
+      ),
+      layout.maxLines,
+    );
+    fadeWidth = math.max(1.0, layout.bright.preferredLineHeight * .5);
+    // A one-line overlay still follows the timing of the whole sung word.
+    final full = layout.bright.didExceedMaxLines
+        ? layout._paragraph(layout.style, null)
+        : null;
+    try {
+      _prepareGlyphs(layout, full);
+    } finally {
+      full?.dispose();
+    }
+  }
+
+  void _prepareGlyphs(_WordLayout layout, TextPainter? full) {
+    final line = layout.line;
+    var offset = 0;
+    for (var wi = 0; wi < line.words.length; wi++) {
+      final word = line.words[wi];
+      final wordOffset = offset;
+      final double startMs = word.start.inMicroseconds / 1000;
+      final durationMs = _sungMs(word);
+      final last = wi == line.words.length - 1;
+      final emphasized = _emphasizesWord(word);
+      final release = emphasized
+          ? LyricWordMotion.releaseMs(durationMs, last: last)
+          : 0.0;
+      final boxes = <ui.TextBox>[];
+      for (final grapheme in word.text.characters) {
+        final end = offset + grapheme.length;
+        final selection = TextSelection(baseOffset: offset, extentOffset: end);
+        final parts = layout.bright.getBoxesForSelection(selection);
+        if (parts.isNotEmpty) {
+          var box = parts.first;
+          // Font fallback can split a single grapheme across shaped runs.
+          if (parts.length > 1) {
+            var rect = box.toRect();
+            for (final part in parts.skip(1)) {
+              rect = rect.expandToInclude(part.toRect());
+            }
+            box = ui.TextBox.fromLTRBD(
+              rect.left,
+              rect.top,
+              rect.right,
+              rect.bottom,
+              box.direction,
+            );
+          }
+          if (box.right > box.left) boxes.add(box);
+        }
+        offset = end;
+      }
+      if (boxes.isEmpty) continue;
+      // Follow the painted advance in reading order, including wrapped runs.
+      // Both the lift and the highlight start when the feather reaches the glyph.
+      final wordBoxes =
+          full?.getBoxesForSelection(
+            TextSelection(baseOffset: wordOffset, extentOffset: offset),
+          ) ??
+          boxes;
+      final totalWidth = wordBoxes.fold(
+        0.0,
+        (sum, box) => sum + (box.right - box.left),
+      );
+      final msPerPixel = durationMs / (totalWidth + fadeWidth);
+      var advance = 0.0;
+      for (final box in boxes) {
+        final rect = box.toRect();
+        final onset = startMs + advance * msPerPixel;
+        final sweep = (rect.width + fadeWidth) * msPerPixel;
+        glyphs.add(
+          _Glyph(
+            direction: box.direction,
+            clip: Rect.fromLTRB(
+              rect.left,
+              rect.top - layout.fontSize * .15,
+              rect.right,
+              rect.bottom + layout.fontSize * .15,
+            ),
+            startMs: onset,
+            sweepMs: sweep,
+            settledMs: onset + sweep + release,
+            emphasisMs: emphasized ? durationMs : null,
+            last: last,
+          ),
+        );
+        advance += rect.width;
+      }
+    }
+  }
+
+  late final TextPainter dim;
+  late final double fadeWidth;
+  final List<_Glyph> glyphs = [];
+  final Path waiting = Path();
+  final Path settledEmphasized = Path();
+  final Path settledOrdinary = Path();
+  final List<_Glyph> animating = [];
   double _lastPositionMs = double.negativeInfinity;
   double _nextChangeMs = double.negativeInfinity;
 
@@ -339,38 +298,22 @@ class _WordLayout {
     }
     _lastPositionMs = now;
     _nextChangeMs = double.infinity;
-    settledEmphasized = Path();
-    settledOrdinary = Path();
-    animatingWords.clear();
-    for (final word in words) {
-      if (word.segments.isEmpty) continue;
-      if (now < word.startMs) {
-        _nextChangeMs = math.min(_nextChangeMs, word.startMs);
-        continue;
-      }
-      final settlesAt = word.startMs + word.settledAtMs;
-      if (now < settlesAt) {
-        animatingWords.add(word);
-        _nextChangeMs = math.min(_nextChangeMs, settlesAt);
-        continue;
-      }
-      final target = word.emphasized ? settledEmphasized : settledOrdinary;
-      for (final segment in word.segments) {
-        target.addRect(_glyphClip(segment.rect));
+    waiting.reset();
+    settledEmphasized.reset();
+    settledOrdinary.reset();
+    animating.clear();
+    for (final glyph in glyphs) {
+      if (now < glyph.startMs) {
+        waiting.addRect(glyph.clip);
+        _nextChangeMs = math.min(_nextChangeMs, glyph.startMs);
+      } else if (now < glyph.settledMs) {
+        animating.add(glyph);
+        _nextChangeMs = math.min(_nextChangeMs, glyph.settledMs);
+      } else {
+        (glyph.emphasisMs == null ? settledOrdinary : settledEmphasized)
+            .addRect(glyph.clip);
       }
     }
-  }
-
-  Rect _glyphClip(Rect rect) => Rect.fromLTRB(
-    rect.left,
-    rect.top - fontSize * .15,
-    rect.right,
-    rect.bottom + fontSize * .15,
-  );
-
-  void dispose() {
-    bright.dispose();
-    _dim?.dispose();
   }
 }
 
@@ -380,26 +323,16 @@ class _WordPainter extends CustomPainter {
     required this.position,
     required this.emphasis,
     required this.animateWords,
-    required Listenable repaint,
-  }) : super(repaint: repaint);
+    required super.repaint,
+  });
   final _WordLayout layout;
   final Duration Function() position;
-  final double Function() emphasis;
+  final double Function()? emphasis;
   final bool animateWords;
   @override
   void paint(Canvas canvas, Size size) {
-    final focus = emphasis().clamp(0.0, 1.0);
-    if (!animateWords || focus <= 0) {
-      // Fully unfocused rows are painted by the parent's colour filter; the
-      // old code still pushed an opaque saveLayer here for every visible
-      // word-timed line on every frame of the song.
-      layout.bright.paint(canvas, Offset.zero);
-      return;
-    }
-    // A row normally gets prepared while it is still off focus. If a new
-    // document makes an active row before that warm-up runs, never build its
-    // glyph masks synchronously in the first visible frame.
-    if (!layout.wordsPrepared || focus < .2) {
+    final focus = emphasis?.call().clamp(0.0, 1.0) ?? 1.0;
+    if (!animateWords || focus < .2) {
       layout.bright.paint(canvas, Offset.zero);
       return;
     }
@@ -422,131 +355,108 @@ class _WordPainter extends CustomPainter {
       );
     }
     final now = position().inMicroseconds / 1000;
-    layout.prepareWords();
-    layout.updatePaintGroups(now);
-    // Each clipped glyph used to repaint the entire dim lyric line. Paint the
-    // same base once, then retain the existing per-glyph highlight effects.
-    canvas.save();
-    canvas.clipPath(layout.baseClip);
-    layout.dim.paint(canvas, Offset.zero);
-    canvas.restore();
-
-    // Completed words no longer move or glow. Collect their glyph clips and
-    // paint the bright line once per final baseline instead of calling
-    // TextPainter.paint for every already-finished character on every frame.
-    final settledEmphasized = layout.settledEmphasized;
-    final settledOrdinary = layout.settledOrdinary;
-    if (!settledEmphasized.getBounds().isEmpty) {
-      canvas.save();
-      canvas.clipPath(settledEmphasized);
-      layout.bright.paint(canvas, Offset.zero);
-      canvas.restore();
-    }
-    if (!settledOrdinary.getBounds().isEmpty) {
-      canvas.save();
-      canvas.translate(0, -layout.fontSize * .05);
-      canvas.clipPath(settledOrdinary);
-      layout.bright.paint(canvas, Offset.zero);
-      canvas.restore();
-    }
-
-    for (final _Word word in layout.animatingWords) {
-      final double elapsed = now - word.startMs;
-      final ordinary = word.emphasized
-          ? null
-          : LyricWordMotion.ordinary(elapsed, word.durationMs);
-      if (ordinary != null && elapsed >= word.highlightCompleteMs) {
-        // Once a normal word is highlighted, all of its glyphs share the
-        // same vertical motion. It still floats for up to a second, but no
-        // longer needs to repaint the whole paragraph once per character.
-        canvas.save();
-        canvas.translate(0, ordinary.yEm * layout.fontSize * focus);
-        canvas.clipPath(word.ordinaryClip!);
-        layout.bright.paint(canvas, Offset.zero);
-        canvas.restore();
-        continue;
-      }
-      for (final _Segment segment in word.segments) {
-        final duration = segment.durationMs;
-        final motion = segment.emphasized
-            ? LyricWordMotion.emphasized(
-                elapsed,
-                duration,
-                segment.character,
-                segment.count,
-                last: segment.last,
-              )
-            : ordinary!;
-        final rect = segment.rect;
-        final boundary =
-            segment.wordLeft +
-            LyricWordMotion.maskBoundary(
-              elapsed,
-              duration,
-              segment.totalWidth,
-            ) -
-            segment.consumed;
-        final fade = math.max(1.0, rect.height * .5);
-        canvas.save();
-        canvas.translate(0, motion.yEm * layout.fontSize * focus);
-        canvas.translate(rect.center.dx, rect.center.dy);
-        // Keep glyph advances fixed: horizontal expansion made line changes wobble.
-        canvas.scale(1, 1 + (motion.scale - 1) * focus);
-        canvas.translate(-rect.center.dx, -rect.center.dy);
-        final clip = Rect.fromLTRB(
-          rect.left,
-          rect.top - layout.fontSize * .15,
-          rect.right,
-          rect.bottom + layout.fontSize * .15,
-        );
-        canvas.clipRect(clip);
-        if (boundary + fade / 2 >= rect.left) {
-          if (boundary - fade / 2 >= rect.right) {
-            // Fully highlighted glyphs need no mask or glow: paint straight
-            // into the clip. The old path pushed an offscreen saveLayer per
-            // glyph on every frame — dozens of full-line rasterizations even
-            // though only the moving boundary needs blending.
-            canvas.save();
-            canvas.clipRect(clip);
-            layout.bright.paint(canvas, Offset.zero);
-            canvas.restore();
-          } else {
-            canvas.saveLayer(clip, Paint());
-            if (motion.glow > .001) {
-              canvas.saveLayer(
-                clip,
-                Paint()
-                  ..imageFilter = ui.ImageFilter.blur(
-                    sigmaX: motion.glowRadiusEm * layout.fontSize,
-                    sigmaY: motion.glowRadiusEm * layout.fontSize,
-                    tileMode: ui.TileMode.decal,
-                  )
-                  ..colorFilter = ColorFilter.mode(
-                    Colors.white.withValues(alpha: motion.glow),
-                    BlendMode.srcIn,
-                  ),
-              );
-              layout.bright.paint(canvas, Offset.zero);
-              canvas.restore();
-            }
-            layout.bright.paint(canvas, Offset.zero);
-            canvas.drawRect(
-              clip,
-              Paint()
-                ..blendMode = BlendMode.dstIn
-                ..shader = ui.Gradient.linear(
-                  Offset(boundary - fade / 2, 0),
-                  Offset(boundary + fade / 2, 0),
-                  [Colors.white, Colors.transparent],
-                ),
-            );
-            canvas.restore();
-          }
-        }
-        canvas.restore();
-      }
+    final effects = layout.effects;
+    effects.updatePaintGroups(now);
+    _paintGroup(canvas, effects.waiting, effects.dim);
+    _paintGroup(canvas, effects.settledEmphasized, layout.bright);
+    _paintGroup(
+      canvas,
+      effects.settledOrdinary,
+      layout.bright,
+      dy: LyricWordMotion.liftedYEm * layout.fontSize * focus,
+    );
+    for (final glyph in effects.animating) {
+      _paintGlyph(canvas, effects, glyph, now - glyph.startMs, focus);
     }
     if (focus < 1) canvas.restore();
+  }
+
+  void _paintGroup(
+    Canvas canvas,
+    Path clip,
+    TextPainter text, {
+    double dy = 0,
+  }) {
+    if (clip.getBounds().isEmpty) return;
+    canvas.save();
+    canvas.translate(0, dy);
+    canvas.clipPath(clip);
+    text.paint(canvas, Offset.zero);
+    canvas.restore();
+  }
+
+  void _paintGlyph(
+    Canvas canvas,
+    _WordEffects effects,
+    _Glyph glyph,
+    double elapsed,
+    double focus,
+  ) {
+    final wordMs = glyph.emphasisMs;
+    final motion = wordMs == null
+        ? LyricWordMotion.ordinary(elapsed, glyph.sweepMs)
+        : LyricWordMotion.emphasizedGlyph(
+            elapsed,
+            glyph.sweepMs,
+            wordMs,
+            last: glyph.last,
+          );
+    canvas.save();
+    canvas.translate(0, motion.yEm * layout.fontSize * focus);
+    if (motion.scale != 1) {
+      final center = glyph.clip.center;
+      canvas.translate(center.dx, center.dy);
+      canvas.scale(1, 1 + (motion.scale - 1) * focus);
+      canvas.translate(-center.dx, -center.dy);
+    }
+    canvas.clipRect(glyph.clip);
+    if (elapsed >= glyph.sweepMs) {
+      layout.bright.paint(canvas, Offset.zero);
+    } else {
+      // Both the unsung ink and its highlight follow the same moving glyph.
+      effects.dim.paint(canvas, Offset.zero);
+      canvas.saveLayer(glyph.clip, Paint());
+      if (motion.glow > .001) {
+        final radius = motion.glowRadiusEm * layout.fontSize;
+        canvas.saveLayer(
+          glyph.clip,
+          Paint()
+            ..imageFilter = ui.ImageFilter.blur(
+              sigmaX: radius,
+              sigmaY: radius,
+              tileMode: ui.TileMode.decal,
+            )
+            ..colorFilter = ColorFilter.mode(
+              Colors.white.withValues(alpha: motion.glow),
+              BlendMode.srcIn,
+            ),
+        );
+        layout.bright.paint(canvas, Offset.zero);
+        canvas.restore();
+      }
+      layout.bright.paint(canvas, Offset.zero);
+      final ltr = glyph.direction == TextDirection.ltr;
+      final direction = ltr ? 1.0 : -1.0;
+      final distance = LyricWordMotion.maskBoundary(
+        elapsed,
+        glyph.sweepMs,
+        glyph.clip.width + effects.fadeWidth,
+      );
+      final edge =
+          (ltr ? glyph.clip.left : glyph.clip.right) + direction * distance;
+      canvas.drawRect(
+        glyph.clip,
+        Paint()
+          ..blendMode = BlendMode.dstIn
+          ..shader = ui.Gradient.linear(
+            Offset(edge - direction * effects.fadeWidth, 0),
+            Offset(edge, 0),
+            const [Colors.white, Colors.transparent],
+          ),
+      );
+      canvas.restore();
+    }
+    canvas.restore();
   }
 
   @override

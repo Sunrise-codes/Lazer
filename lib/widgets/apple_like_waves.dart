@@ -97,7 +97,7 @@ class _PlaybackSpectrum {
       SchedulerBinding.instance.addPostFrameCallback(_endFrame);
     }
     return _magnitudes = real
-        ? _fft.computeMagnitudes(_window.samples)
+        ? _fft.computeMagnitudes(_window.samples, reuseBuffer: true)
         : const [];
   }
 }
@@ -349,11 +349,13 @@ class _AppleLikeWavesPainter extends CustomPainter {
         math.max(0, positions.length - 1) * spacing;
     final double originX = (size.width - totalWidth) * .5;
     final double centerY = size.height * .5;
-    final double maxHeight = size.height * .9;
+    final double maxHeight = size.height * .96;
     final Paint paint = Paint()..color = color;
 
     for (int index = 0; index < positions.length; index++) {
-      final double value = positions[index].clamp(0.0, 1.0).toDouble();
+      final level = positions[index].clamp(0.0, 1.0);
+      // Give quiet passages more visible travel while preserving headroom on beats.
+      final value = 2.5 * level / (1 + 1.5 * level);
       final double height = capsuleWidth + (maxHeight - capsuleWidth) * value;
       final double width = capsuleWidth * (1 + widthExpansion * value);
       final double centerX =

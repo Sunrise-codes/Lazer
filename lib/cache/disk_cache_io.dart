@@ -191,14 +191,16 @@ class DiskCache {
         onError: (Object e) => e,
       );
       var length = 0;
-      await for (final chunk in source()) {
-        length += chunk.length;
-        if (length > ceiling) {
-          throw const FileSystemException('Cache entry too large');
-        }
-        sink.add(chunk);
-      }
-      await sink.flush();
+      // Let the file sink pause the download until its previous write finishes.
+      await sink.addStream(
+        source().map((chunk) {
+          length += chunk.length;
+          if (length > ceiling) {
+            throw const FileSystemException('Cache entry too large');
+          }
+          return chunk;
+        }),
+      );
       await sink.close();
       sink = null;
       final failure = await done;
