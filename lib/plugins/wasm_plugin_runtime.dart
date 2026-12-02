@@ -52,13 +52,15 @@ class WasmPluginRuntime implements PluginRuntime {
 
   Future<void> _start() async {
     try {
+      final module = _module!;
       final bridge = hostBridge;
-      if (bridge != null) await bridge.start();
-      await _engine.start(
-        _module!,
-        startupTimeout,
-        hostCall: bridge?.call,
-      );
+      // Modules with a host import cannot have a start section. The first
+      // guest call therefore runs only after both workers are ready.
+      await Future.wait<void>([
+        if (bridge != null && (bridge is! LuaPluginHostBridge || wasmDeclaresImports(module)))
+          bridge.start(),
+        _engine.start(module, startupTimeout, hostCall: bridge?.call),
+      ], eagerError: true);
       if (_closed) throw _stopped;
     } catch (_) {
       close();

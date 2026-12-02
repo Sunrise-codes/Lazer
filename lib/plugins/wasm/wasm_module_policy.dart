@@ -8,6 +8,19 @@ const maxWasmMessageBytes = 256 * 1024;
 
 Never _reject(String reason) => throw FormatException('Wasm: $reason');
 
+/// Reads only section headers to decide whether to prepare the host VM.
+bool wasmDeclaresImports(Uint8List bytes) {
+  if (bytes.length < 8) return false;
+  final reader = _Reader(bytes, 8, bytes.length);
+  for (var i = 0; i < 512 && !reader.done; i++) {
+    final id = reader.byte();
+    final section = reader.slice(reader.u32());
+    if (id == 2) return section.u32() != 0;
+    if (id > 2) return false;
+  }
+  return false;
+}
+
 /// Admission profile shared by both engines. Their native validators still
 /// type-check code. Bound declarations *before* either engine can expand a
 /// compressed count (locals, initial memory/table, branch vectors, etc.).

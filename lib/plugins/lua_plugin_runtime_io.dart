@@ -696,13 +696,16 @@ class LuaPluginRuntime implements PluginRuntime {
   }
 
   /// Runs an interactive chunk on the same serial queue as plugin operations.
-  Future<List<String>> evaluate(String source) =>
-      _debugCommand({'source': source});
+  Future<List<String>> evaluate(String source, [Duration? budget]) =>
+      _debugCommand({'source': source}, budget);
 
   Future<List<String>> reloadModule(String path, String source) =>
       _debugCommand({'modulePath': path, 'source': source});
 
-  Future<List<String>> _debugCommand(Map<String, String> command) async {
+  Future<List<String>> _debugCommand(
+    Map<String, String> command, [
+    Duration? budget,
+  ]) async {
     final result = Completer<List<String>>();
     _calls = _calls.then((_) async {
       final clock = Stopwatch()..start();
@@ -712,7 +715,11 @@ class LuaPluginRuntime implements PluginRuntime {
         final id = ++_serial;
         final pending = Completer<Object?>();
         _pending[id] = pending;
-        _armGuard(id, pending, timeout);
+        _armGuard(
+          id,
+          pending,
+          budget != null && budget < timeout ? budget : timeout,
+        );
         try {
           _commands!.send({'id': id, ...command});
           final value = await pending.future;

@@ -109,6 +109,6 @@ class LuaPluginRuntime implements PluginRuntime {
   void updateProxy({required ProxyMode mode, String? endpoint}) {}
   Future<List<String>> reloadModule(String path, String source) =>
       evaluate(source);
-  Future<List<String>> evaluate(String source) =>
+  Future<List<String>> evaluate(String source, [Duration? budget]) =>
       Future.error(const PluginException('当前平台不支持 Lua 插件运行时。'));
 }

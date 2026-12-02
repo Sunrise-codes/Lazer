@@ -77,6 +77,78 @@ void main() {
   });
 
   test(
+    'a ninth plugin activates and all twelve restore with their own state',
+    () async {
+      // Seed five Lua and three Wasm plugins, like a mixed installation.
+      final ids = List.generate(12, (i) => 'test.capacity-${i + 1}');
+      final mainWasm = wasmModule(
+        output: utf8.encode('{"ok":true,"value":{"providers":[]}}'),
+      );
+      Map<String, dynamic> manifest(int i) => {
+        'id': ids[i],
+        'name': ids[i],
+        'version': '1.0.0',
+        'apiVersion': 1,
+        'type': 'other',
+        'runtime': i < 5 ? 'lua' : 'wasm',
+        'permissions': {
+          'network': ['example.test'],
+        },
+      };
+      for (var i = 0; i < 8; i++) {
+        final dir = await Directory(
+          '${plugins.path}/${ids[i]}',
+        ).create(recursive: true);
+        await File(
+          '${dir.path}/manifest.json',
+        ).writeAsString(jsonEncode(manifest(i)));
+        if (i < 5) {
+          await File(
+            '${dir.path}/main.lua',
+          ).writeAsString('return {call=function() return {providers={}} end}');
+        } else {
+          await File('${dir.path}/main.wasm').writeAsBytes(mainWasm);
+        }
+      }
+      await manager.restore();
+      void expectActive(int count) {
+        expect(
+          manager.plugins.map((p) => p.manifest.id),
+          unorderedEquals(ids.take(count)),
+        );
+        for (final plugin in manager.plugins) {
+          expect(plugin.error, isNull, reason: plugin.manifest.id);
+          expect(plugin.runtime, isNotNull, reason: plugin.manifest.id);
+        }
+      }
+
+      expectActive(8);
+      for (var i = 8; i < ids.length; i++) {
+        final archive = Archive()
+          ..addFile(
+            ArchiveFile.string('manifest.json', jsonEncode(manifest(i))),
+          )
+          ..addFile(ArchiveFile('main.wasm', mainWasm.length, mainWasm));
+        await manager.importZip(
+          Uint8List.fromList(ZipEncoder().encode(archive)),
+        );
+        expectActive(i + 1);
+      }
+      await manager.setNetworkPermission(ids[8], true);
+      expectActive(12);
+      await restart();
+      expectActive(12);
+      expect(
+        manager.plugins
+            .singleWhere((p) => p.manifest.id == ids[8])
+            .networkGranted,
+        isTrue,
+      );
+    },
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
+
+  test(
     'the shipped Wasm ZIP searches, restores, disables and re-enables',
     () async {
       final installed = await manager.importZip(

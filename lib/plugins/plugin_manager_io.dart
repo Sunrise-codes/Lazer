@@ -676,6 +676,7 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
     Directory directory,
     PluginManifest manifest, {
     String? fileName,
+    Map<String, String>? resources,
   }) async {
     // Walk without following links, including links in a nested entry's path.
     if (await FileSystemEntity.type(directory.path, followLinks: false) !=
@@ -691,18 +692,24 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
       if (file is! File) throw const FormatException('Unexpected plugin link');
       final name = p.relative(file.path, from: directory.path).replaceAll('\\', '/');
       if (name == '.disabled') continue;
+      // setNetworkPermission stores this empty marker beside the manifest.
+      if (name == '.network-enabled' && manifest.domains.isNotEmpty && await file.length() == 0) continue;
       if (!isAllowedPluginFile(manifest, name)) {
         throw const FormatException('Unexpected installed plugin file');
       }
-      final size = await file.length();
-      total += size;
       final isImage = name == manifest.consoleImage;
       hasImage |= isImage;
+      final isModule = name == (fileName ?? manifest.entry);
+      final isResource = resources != null && isPluginTextResource(name);
+      final bytes = isModule || isResource ? await _readInstalledFile(file) : null;
+      final size = bytes?.length ?? await file.length();
+      total += size;
       if (++count > maxPluginFiles || size > (isImage ? maxConsoleImageBytes : maxPluginFileBytes) ||
           total > maxPluginUnpackedBytes) {
         throw const FormatException('插件解压后体积过大。');
       }
-      if (name == (fileName ?? manifest.entry)) module = await _readInstalledFile(file);
+      if (isModule) module = bytes;
+      if (isResource) resources[name] = utf8.decode(bytes!);
     }
     if (manifest.consoleImage != null && !hasImage) throw const FormatException('Missing console image');
     if (module == null) throw const FormatException('缺少插件入口。');
@@ -718,8 +725,8 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
         plugin.manifest.id,
       );
       if (plugin.manifest.runtime == PluginRuntimeKind.wasm) {
-        final module = await _readWasmEntry(directory, plugin.manifest);
-        final resources = await _readTextResources(directory);
+        final resources = <String, String>{};
+        final module = await _readWasmEntry(directory, plugin.manifest, resources: resources);
         late final WasmPluginRuntime wasm;
         bool active() =>
             plugin.enabled &&

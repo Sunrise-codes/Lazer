@@ -48,6 +48,37 @@ void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
   test(
+    'cold startup does not consume the first navigation command budget',
+    () async {
+      final routes = _Navigation();
+      final runtime = LuaPluginRuntime(
+        manifest: _manifest(navigation: true),
+        dataDirectory: '',
+        sources: const {
+          'main.lua': '''
+host.add_setting({id="enabled", type="toggle", title="Enabled", default=true})
+return {call=function() end}
+''',
+        },
+        onSettingAdded: (_) async {
+          await Future<void>.delayed(const Duration(milliseconds: 800));
+          return true;
+        },
+        pageNavigation: () => routes,
+      );
+      addTearDown(runtime.shutdown);
+      expect(
+        await runtime.evaluate(
+          'host.pages.page_push(host.pages.oobe)',
+          const Duration(milliseconds: 500),
+        ),
+        ['true'],
+      );
+      expect(routes.calls, ['oobe']);
+    },
+  );
+
+  test(
     'the VM validates navigation, exposes IDs and keeps custom pages callable',
     () async {
       final routes = _Navigation();
@@ -169,6 +200,8 @@ end}
         return console.entries.last.text;
       }
 
+      expect(await run('pages.page_push(pages.oobe)'), 'true');
+      expect(routes.calls, ['oobe']);
       expect(await run('1 + 2'), '3');
       await run('/debug attach');
       await run('/debug break console.lua:2');
@@ -204,7 +237,6 @@ end}
       );
       expect(await run('=json_decode(\'{"value":42}\').value'), '42');
       expect(await run('answer = 40; return answer'), '40');
-      expect(await run('host.pages.page_push(host.pages.oobe)'), 'true');
       expect(
         await run(
           'pages.page_push(pages.settings); pages.page_push(pages.plugins); return pages.page_pop()',

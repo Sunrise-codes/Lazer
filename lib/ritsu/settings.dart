@@ -1,12 +1,15 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import '../animation/apple_modal.dart';
 import '../l10n/app_localizations.dart';
 import '../state/app_state.dart';
+import '../theme/apple_design.dart';
+import '../widgets/spring_buttons.dart';
 import 'credential.dart';
 import 'model.dart';
 
 Future<void> showRitsuSettings(BuildContext context, AppState state) =>
-    showDialog<void>(
+    showAppleDialog<void>(
       context: context,
       builder: (_) => _ModelDialog(state: state),
     );
@@ -95,98 +98,231 @@ class _ModelDialogState extends State<_ModelDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const TrText('Ritsu 模型设置'),
-    content: SizedBox(
-      width: 440,
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            DropdownButtonFormField<RitsuProtocol>(
-              initialValue: protocol,
-              decoration: InputDecoration(labelText: context.tr('API 协议')),
-              items: const [
-                DropdownMenuItem(
-                  value: RitsuProtocol.openAI,
-                  child: Text('OpenAI Chat Completions'),
-                ),
-                DropdownMenuItem(
-                  value: RitsuProtocol.anthropic,
-                  child: Text('Anthropic Messages'),
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = AppleSemanticColors.of(context);
+    final text = theme.textTheme;
+    final inputBorder = theme.inputDecorationTheme.enabledBorder;
+    final decoration = InputDecoration(
+      isDense: true,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
+      enabledBorder: inputBorder?.copyWith(
+        borderSide: BorderSide(color: colors.separator),
+      ),
+      fillColor: colors.tertiaryFill,
+    );
+
+    Widget field(String label, Widget control, {String? help}) => Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 6,
+      children: [
+        ExcludeSemantics(child: Text(label, style: text.labelLarge)),
+        Semantics(label: label, child: control),
+        if (help != null)
+          Text(
+            help,
+            style: text.bodySmall?.copyWith(color: colors.secondaryLabel),
+          ),
+      ],
+    );
+
+    final modelField = field(
+      context.tr('模型名称'),
+      TextField(
+        controller: model,
+        enabled: !busy,
+        autocorrect: false,
+        textInputAction: TextInputAction.next,
+        decoration: decoration,
+      ),
+    );
+    final windowField = field(
+      context.tr('上下文窗口（token）'),
+      TextField(
+        controller: window,
+        enabled: !busy,
+        keyboardType: TextInputType.number,
+        textInputAction: TextInputAction.next,
+        decoration: decoration,
+      ),
+    );
+
+    return Dialog(
+      constraints: const BoxConstraints(maxWidth: 520),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+      backgroundColor: colors.secondaryGroupedBackground,
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Flexible(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(24, 24, 24, 22),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: 16,
+                children: [
+                  Row(
+                    spacing: 12,
+                    children: [
+                      DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: colors.accentSoft,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.all(9),
+                          child: Icon(
+                            Icons.tune_rounded,
+                            color: colors.accent,
+                            size: 21,
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        child: Semantics(
+                          header: true,
+                          namesRoute: true,
+                          child: TrText('Ritsu 模型设置', style: text.titleLarge),
+                        ),
+                      ),
+                    ],
+                  ),
+                  field(
+                    context.tr('API 协议'),
+                    SegmentedButton<RitsuProtocol>(
+                      expandedInsets: EdgeInsets.zero,
+                      showSelectedIcon: true,
+                      style: SegmentedButton.styleFrom(
+                        selectedBackgroundColor: colors.accentSoft,
+                        selectedForegroundColor: colors.accent,
+                        foregroundColor: colors.secondaryLabel,
+                        side: BorderSide(color: colors.separator),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                      segments: const [
+                        ButtonSegment(
+                          value: RitsuProtocol.openAI,
+                          label: Text('OpenAI'),
+                          tooltip: 'OpenAI Chat Completions',
+                        ),
+                        ButtonSegment(
+                          value: RitsuProtocol.anthropic,
+                          label: Text('Anthropic'),
+                          tooltip: 'Anthropic Messages',
+                        ),
+                      ],
+                      selected: {protocol},
+                      onSelectionChanged: busy
+                          ? null
+                          : (selection) {
+                              if (protocol == selection.single) return;
+                              setState(() {
+                                protocol = selection.single;
+                                _clearSavedCredential();
+                              });
+                            },
+                    ),
+                  ),
+                  field(
+                    context.tr('API 端点'),
+                    TextField(
+                      controller: endpoint,
+                      enabled: !busy,
+                      onChanged: (_) => _clearSavedCredential(),
+                      keyboardType: TextInputType.url,
+                      textInputAction: TextInputAction.next,
+                      autocorrect: false,
+                      decoration: decoration.copyWith(
+                        hintText: protocol == RitsuProtocol.openAI
+                            ? 'https://api.openai.com/v1'
+                            : 'https://api.anthropic.com/v1',
+                      ),
+                    ),
+                    help: context.tr('可填完整请求地址。自定义基础路径以 / 结尾。'),
+                  ),
+                  LayoutBuilder(
+                    builder: (context, constraints) {
+                      final width = constraints.maxWidth;
+                      final split =
+                          width >= 420 &&
+                          MediaQuery.textScalerOf(context).scale(14) <= 18;
+                      return Wrap(
+                        spacing: 16,
+                        runSpacing: 16,
+                        children: [
+                          SizedBox(
+                            width: split ? (width - 16) * .56 : width,
+                            child: modelField,
+                          ),
+                          SizedBox(
+                            width: split ? (width - 16) * .44 : width,
+                            child: windowField,
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+                  field(
+                    'API Key',
+                    TextField(
+                      controller: secret,
+                      enabled: !busy,
+                      onChanged: (_) => _savedCredential = false,
+                      obscureText: true,
+                      enableSuggestions: false,
+                      autocorrect: false,
+                      decoration: decoration.copyWith(
+                        prefixIcon: const Icon(Icons.key_outlined, size: 18),
+                      ),
+                    ),
+                    help: kIsWeb ? context.tr('网页端密钥仅在本次会话保留。') : null,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          Divider(height: 1, thickness: 1, color: colors.separator),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (error != null)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Semantics(
+                      liveRegion: true,
+                      child: TrText(
+                        error!,
+                        style: text.bodySmall?.copyWith(
+                          color: theme.colorScheme.error,
+                        ),
+                      ),
+                    ),
+                  ),
+                OverflowBar(
+                  alignment: MainAxisAlignment.end,
+                  spacing: 8,
+                  children: [
+                    SpringTextButton(
+                      onPressed: busy ? null : () => Navigator.pop(context),
+                      child: const TrText('取消'),
+                    ),
+                    SpringFilledButton(
+                      onPressed: busy ? null : _save,
+                      child: const TrText('保存'),
+                    ),
+                  ],
                 ),
               ],
-              onChanged: busy
-                  ? null
-                  : (v) {
-                      if (v != null && v != protocol) {
-                        setState(() {
-                          protocol = v;
-                          _clearSavedCredential();
-                        });
-                      }
-                    },
             ),
-            TextField(
-              controller: endpoint,
-              enabled: !busy,
-              onChanged: (_) => _clearSavedCredential(),
-              keyboardType: TextInputType.url,
-              autocorrect: false,
-              decoration: InputDecoration(
-                labelText: context.tr('API 端点'),
-                helperText: context.tr('可填完整请求地址。自定义基础路径以 / 结尾。'),
-                helperMaxLines: 2,
-                hintText: protocol == RitsuProtocol.openAI
-                    ? 'https://api.openai.com/v1'
-                    : 'https://api.anthropic.com/v1',
-              ),
-            ),
-            TextField(
-              controller: model,
-              enabled: !busy,
-              autocorrect: false,
-              decoration: InputDecoration(labelText: context.tr('模型名称')),
-            ),
-            TextField(
-              controller: secret,
-              onChanged: (_) => _savedCredential = false,
-              enabled: !busy,
-              obscureText: true,
-              enableSuggestions: false,
-              autocorrect: false,
-              decoration: InputDecoration(
-                labelText: 'API Key',
-                helperText: kIsWeb ? context.tr('网页端密钥仅在本次会话保留。') : null,
-              ),
-            ),
-            TextField(
-              controller: window,
-              enabled: !busy,
-              keyboardType: TextInputType.number,
-              decoration: InputDecoration(
-                labelText: context.tr('上下文窗口（token）'),
-              ),
-            ),
-            if (error != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 12),
-                child: TrText(
-                  error!,
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
-                ),
-              ),
-          ],
-        ),
+          ),
+        ],
       ),
-    ),
-    actions: [
-      TextButton(
-        onPressed: busy ? null : () => Navigator.pop(context),
-        child: const TrText('取消'),
-      ),
-      FilledButton(onPressed: busy ? null : _save, child: const TrText('保存')),
-    ],
-  );
+    );
+  }
 }

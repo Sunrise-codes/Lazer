@@ -93,7 +93,10 @@ Lua: 1 + 2 · pages.list() · pages.page_push(pages.oobe) · x = 42 · return x'
     try {
       final output = source.startsWith('/')
           ? await _command(source)
-          : (await (_runtime ??= _newRuntime()).evaluate(source)).join('\n');
+          : (await (_runtime ??= _newRuntime()).evaluate(
+              source,
+              const Duration(seconds: 3),
+            )).join('\n');
       if (generation == _generation && state.developerConsoleEnabled) {
         if (output.isNotEmpty) _append(output);
         AppLog.shared.event('console', 'completed', {
@@ -243,7 +246,6 @@ return {call = function() end}
           _append(jsonEncode(record));
         }
       },
-      timeout: const Duration(seconds: 3),
       instructionLimit: state.luaVmInstructionLimit,
     );
     return runtime;

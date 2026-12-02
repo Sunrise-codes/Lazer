@@ -274,8 +274,10 @@ class LuaPluginRuntime implements PluginRuntime {
     return result.future;
   }
 
-  Future<List<String>> evaluate(String source, [Duration? budget]) =>
-      _debugCommand((host) => host.lua.evaluate(source), budget);
+  Future<List<String>> evaluate(String source, [Duration? budget]) async {
+    await start().timeout(timeout);
+    return _debugCommand((host) => host.lua.evaluate(source), budget);
+  }
 
   Future<List<String>> reloadModule(String path, String source) =>
       _debugCommand(
