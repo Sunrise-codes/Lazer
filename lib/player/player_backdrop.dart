@@ -228,9 +228,8 @@ class _AlbumBlurFlowCanvasState extends State<AlbumBlurFlowCanvas>
               AlbumFlowBackground(
                 key: ValueKey<String?>(widget.track?.id),
                 colors: _colors,
-                animated:
-                    widget.animationsEnabled &&
-                    widget.mode == AppBackgroundMode.nowPlayingDynamic,
+                animated: widget.mode == AppBackgroundMode.nowPlayingDynamic,
+                paused: !widget.animationsEnabled,
                 solid: false,
                 frameRate: widget.frameRate,
                 quality: widget.quality,

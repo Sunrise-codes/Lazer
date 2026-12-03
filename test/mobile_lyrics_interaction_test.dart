@@ -41,13 +41,14 @@ class _MobileState extends AppState {
   @override
   bool get playing => isPlaying;
   @override
-  Listenable get all => this;
-  @override
   Future<void> ensureCurrentLyrics({bool force = false}) async {}
   @override
   void playerPresentationChanged(bool visible) {}
   @override
-  void seek(double fraction) => seeks.add(fraction);
+  void seek(double fraction) {
+    seeks.add(fraction);
+    super.seek(fraction);
+  }
 
   void nextTrack() {
     selected = _track('next');
@@ -92,12 +93,7 @@ ArtworkLyricsLayout _layout(WidgetTester tester) =>
     tester.widget<ArtworkLyricsLayout>(find.byType(ArtworkLyricsLayout));
 
 Future<void> _select(WidgetTester tester) async {
-  final row = find.byWidgetPredicate(
-    (widget) => widget is LyricTextHitRegion && widget.text == 'First lyric',
-  );
-  await tester.longPressAt(
-    tester.getRect(row).centerLeft + const Offset(15, 0),
-  );
+  await tester.longPressAt(_lyricPoint(tester, 'First lyric'));
   await tester.pump();
   expect(find.byType(LyricSelectionToolbar), findsOneWidget);
 }
@@ -108,12 +104,11 @@ Future<void> _backgroundTap(WidgetTester tester) async {
   await tester.pump();
 }
 
-Offset _lyricPoint(WidgetTester tester) =>
+Offset _lyricPoint(WidgetTester tester, String text) =>
     tester
         .getRect(
           find.byWidgetPredicate(
-            (widget) =>
-                widget is LyricTextHitRegion && widget.text == 'Second lyric',
+            (widget) => widget is LyricTextHitRegion && widget.text == text,
           ),
         )
         .centerLeft +
@@ -122,38 +117,61 @@ Offset _lyricPoint(WidgetTester tester) =>
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
-  testWidgets('lyric seeking follows fully hidden playback controls', (
+  testWidgets('Stage 2 seeks to a non-current lyric with controls visible', (
     tester,
   ) async {
     final state = _MobileState();
     await _mount(tester, state);
-    await tester.tapAt(_lyricPoint(tester));
+    expect(_layout(tester).lyricsVisible, isTrue);
+    expect(_layout(tester).controlsVisible, isTrue);
+    expect(state.currentLyricLine?.text, 'First lyric');
+
+    await tester.tapAt(_lyricPoint(tester, 'Second lyric'));
     await tester.pump();
-    expect(state.seeks, isEmpty);
+    expect(state.seeks, [10 / 180]);
+    expect(state.precisePosition, const Duration(seconds: 10));
+    expect(state.playing, isFalse);
     expect(_layout(tester).lyricsVisible, isTrue);
     expect(_layout(tester).controlsVisible, isTrue);
 
     state.startPlayback();
     await tester.pump();
+    expect(state.currentLyricLine?.text, 'Second lyric');
+    await tester.tapAt(_lyricPoint(tester, 'First lyric'));
+    await tester.pump();
+    expect(state.seeks, [10 / 180, 0.0]);
+    expect(state.precisePosition, Duration.zero);
+    expect(state.playing, isTrue);
+    expect(_layout(tester).lyricsVisible, isTrue);
+    expect(_layout(tester).controlsVisible, isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('lyric taps during and after control dismissal', (tester) async {
+    final state = _MobileState();
+    await _mount(tester, state);
+    state.startPlayback();
+    await tester.pump();
     await tester.pump(const Duration(seconds: 1));
     expect(_layout(tester).controlsVisible, isFalse);
     // The logical flag flips before the visible chrome finishes fading out.
-    await tester.tapAt(_lyricPoint(tester));
+    await tester.tapAt(_lyricPoint(tester, 'Second lyric'));
     await tester.pump();
     expect(state.seeks, isEmpty);
     expect(_layout(tester).lyricsVisible, isTrue);
 
     await tester.pumpAndSettle();
-    await tester.tapAt(_lyricPoint(tester));
+    await tester.tapAt(_lyricPoint(tester, 'Second lyric'));
     await tester.pump();
     expect(state.seeks, [10 / 180]);
     expect(_layout(tester).controlsVisible, isFalse);
 
     await _backgroundTap(tester);
     expect(_layout(tester).controlsVisible, isTrue);
-    await tester.tapAt(_lyricPoint(tester));
+    await tester.pumpAndSettle();
+    await tester.tapAt(_lyricPoint(tester, 'First lyric'));
     await tester.pump();
-    expect(state.seeks, [10 / 180]);
+    expect(state.seeks, [10 / 180, 0.0]);
     expect(_layout(tester).lyricsVisible, isTrue);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -168,17 +186,25 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
     await tester.pump(const Duration(milliseconds: 160));
     expect(
-      tester.widget<LyricViewport>(find.byType(LyricViewport)).seekEnabled!.value,
+      tester
+          .widget<LyricViewport>(find.byType(LyricViewport))
+          .seekEnabled!
+          .value,
       isFalse,
     );
-    final pointer = await tester.startGesture(_lyricPoint(tester));
+    final pointer = await tester.startGesture(
+      _lyricPoint(tester, 'Second lyric'),
+    );
     // Let the chrome finish before releasing this same pointer. A long press
     // would select text, so keep the hold shorter than its recognition delay.
     for (var frame = 0; frame < 25; frame++) {
       await tester.pump(const Duration(milliseconds: 16));
     }
     expect(
-      tester.widget<LyricViewport>(find.byType(LyricViewport)).seekEnabled!.value,
+      tester
+          .widget<LyricViewport>(find.byType(LyricViewport))
+          .seekEnabled!
+          .value,
       isTrue,
     );
     await pointer.up();
@@ -188,11 +214,40 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('Stage 2 scrolls on drag and closes on a tap beside the words', (
+    tester,
+  ) async {
+    final state = _MobileState();
+    await _mount(tester, state);
+    final before = _lyricPoint(tester, 'Second lyric');
+    await tester.dragFrom(before, const Offset(0, -64));
+    await tester.pump();
+    final after = _lyricPoint(tester, 'Second lyric');
+    expect(after.dy, lessThan(before.dy));
+    expect(state.seeks, isEmpty);
+    expect(_layout(tester).lyricsVisible, isTrue);
+
+    final viewport = tester.getRect(find.byType(LyricViewport));
+    await tester.tapAt(Offset(viewport.right - 4, after.dy));
+    await tester.pump();
+    expect(_layout(tester).lyricsVisible, isFalse);
+    expect(state.seeks, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('selection immediately disables and re-enables pull down', (
     tester,
   ) async {
-    await _mount(tester, _MobileState());
+    final state = _MobileState();
+    await _mount(tester, state);
     await _select(tester);
+    await tester.tapAt(_lyricPoint(tester, 'Second lyric'));
+    await tester.pump();
+    final toolbar = tester.widget<LyricSelectionToolbar>(
+      find.byType(LyricSelectionToolbar),
+    );
+    expect(toolbar.count, 2);
+    expect(state.seeks, isEmpty);
     expect(
       tester
           .widget<PlayerPullDownRegion>(find.byType(PlayerPullDownRegion))

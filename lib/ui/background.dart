@@ -46,6 +46,9 @@ class _AlbumFlowClock extends ChangeNotifier with BuildSafeNotifier {
   int _nextTickUs = 0;
   int _ticks = 0;
 
+  double get phase =>
+      (elapsed.inMicroseconds / Duration.microsecondsPerSecond) % 10000;
+
   @visibleForTesting
   int get debugTicks => _ticks;
 
@@ -203,6 +206,7 @@ class AlbumFlowBackground extends StatefulWidget {
     required this.colors,
     this.veil = const Color(0x00000000),
     this.animated = true,
+    this.paused = false,
     this.solid = false,
     this.cornerRadius = 0,
     this.quality = kDynamicBackgroundQualityDefault,
@@ -217,6 +221,7 @@ class AlbumFlowBackground extends StatefulWidget {
 
   /// `false` freezes the layers, matching the compatibility "static" mode.
   final bool animated;
+  final bool paused;
 
   /// `true` paints the base colour only.
   final bool solid;
@@ -264,7 +269,7 @@ class _AlbumFlowBackgroundState extends State<AlbumFlowBackground>
   double _nextFrameUs = 0;
   Duration _frameInterval = const Duration(microseconds: 33333);
   bool _paintEveryVsync = false;
-  double _phase = 0;
+  late double _phase = widget.animated ? albumFlowClock.phase : 0;
   bool _reduceMotion = false;
   bool _tickerAllowed = true;
   bool _appActive = true;
@@ -374,13 +379,10 @@ class _AlbumFlowBackgroundState extends State<AlbumFlowBackground>
       _from = _rawPalette();
       _to = next;
       _paintedPaletteFraction = null;
-      if (_reduceMotion ||
-          !widget.animated ||
-          widget.solid ||
-          widget.preview ||
-          !_tickerAllowed ||
-          !_appActive) {
+      if (!_canAnimate) {
         _palette.value = 1;
+      } else if (widget.paused) {
+        _palette.value = 0;
       } else {
         _palette.forward(from: 0);
       }
@@ -394,7 +396,9 @@ class _AlbumFlowBackgroundState extends State<AlbumFlowBackground>
       // Rebuild the painter with the new mesh density on this frame.
       _frames.value++;
     }
+    if (!oldWidget.animated && widget.animated) _phase = albumFlowClock.phase;
     if (oldWidget.animated != widget.animated ||
+        oldWidget.paused != widget.paused ||
         oldWidget.solid != widget.solid ||
         oldWidget.preview != widget.preview ||
         oldWidget.frameRate != widget.frameRate) {
@@ -419,7 +423,7 @@ class _AlbumFlowBackgroundState extends State<AlbumFlowBackground>
     super.dispose();
   }
 
-  bool get _runs =>
+  bool get _canAnimate =>
       widget.animated &&
       !_reduceMotion &&
       !widget.solid &&
@@ -427,18 +431,20 @@ class _AlbumFlowBackgroundState extends State<AlbumFlowBackground>
       _tickerAllowed &&
       _appActive;
 
+  bool get _runs => _canAnimate && !widget.paused;
+
   void _syncPlayback() {
-    if (!_runs && (_palette.isAnimating || _palette.value != 1)) {
-      _palette.stop();
+    if (!_canAnimate && _palette.value != 1) {
       _palette.value = 1;
+    } else if (widget.paused && _palette.isAnimating) {
+      _palette.stop();
+    } else if (_runs && !_palette.isAnimating && _palette.value < 1) {
+      _palette.forward();
     }
     if (_runs) {
       if (!_flowClockAttached) {
         _nextFrameUs = 0;
-        _phase =
-            albumFlowClock.elapsed.inMicroseconds /
-            Duration.microsecondsPerSecond %
-            10000;
+        _phase = albumFlowClock.phase;
         _flowClockAttached = true;
         albumFlowClock._listen(_advance, _frameInterval);
       }
@@ -458,7 +464,7 @@ class _AlbumFlowBackgroundState extends State<AlbumFlowBackground>
     }
     // Slowly rotating/breathing mesh: AMLL drives its WebGL mesh from a
     // 10-second time base, with a volume-responsive UV rotation.
-    _phase = (now / Duration.microsecondsPerSecond) % 10000;
+    _phase = albumFlowClock.phase;
     _frames.value++;
   }
 
@@ -466,9 +472,8 @@ class _AlbumFlowBackgroundState extends State<AlbumFlowBackground>
   /// crossfade origin so the adjustment is never applied twice.
   List<Color> _rawPalette() {
     if (_palette.value == 1) return _to;
-    final double t = _palette.value == 0 && !_palette.isAnimating
-        ? 1
-        : _fluidEase(_palette.value);
+    if (_palette.value == 0) return _from;
+    final double t = _fluidEase(_palette.value);
     return List<Color>.generate(
       5,
       (int i) => Color.lerp(_from[i], _to[i], t) ?? _to[i],
@@ -521,7 +526,9 @@ class _AlbumFlowBackgroundState extends State<AlbumFlowBackground>
     }
     return RepaintBoundary(
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(widget.cornerRadius * AppleShape.scaleOf(context)),
+        borderRadius: BorderRadius.circular(
+          widget.cornerRadius * AppleShape.scaleOf(context),
+        ),
         child: CustomPaint(
           key: ValueKey<String>(widget.solid ? 'solid' : 'flow'),
           painter: _cachedPainter,

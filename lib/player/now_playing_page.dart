@@ -217,7 +217,7 @@ class _NowPlayingPageState extends State<NowPlayingPage>
     with WidgetsBindingObserver, BuildSafeState<NowPlayingPage> {
   bool _lyricsMode = false;
   final ValueNotifier<bool> _controlsVisibility = ValueNotifier(true);
-  final ValueNotifier<bool> _mobileLyricSeeking = ValueNotifier(false);
+  final ValueNotifier<bool> _mobileLyricSeeking = ValueNotifier(true);
   bool _mobileControlsHidden = false;
   bool get _controlsVisible => _controlsVisibility.value;
   WindowChromeController? _windowChrome;
@@ -587,7 +587,7 @@ class _NowPlayingPageState extends State<NowPlayingPage>
   }
 
   void _syncMobileLyricSeeking() {
-    _mobileLyricSeeking.value = !_controlsVisible && _mobileControlsHidden;
+    _mobileLyricSeeking.value = _controlsVisible || _mobileControlsHidden;
   }
 
   void _mobileControlsHiddenChanged(bool hidden) {
