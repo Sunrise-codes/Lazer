@@ -11,9 +11,9 @@ library;
 import '../widgets/build_safe_state.dart';
 import '../animation/apple_spring.dart';
 
-import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart';
@@ -690,52 +690,49 @@ class LargeScreenTrackRow extends StatefulWidget {
 
 class _LargeScreenTrackRowState extends State<LargeScreenTrackRow>
     with BuildSafeState<LargeScreenTrackRow> {
+  static const _activationKeys = [
+    LogicalKeyboardKey.select,
+    LogicalKeyboardKey.enter,
+    LogicalKeyboardKey.numpadEnter,
+    LogicalKeyboardKey.space,
+    LogicalKeyboardKey.gameButtonA,
+  ];
+
   bool _focused = false;
   late final FocusNode _focusNode = FocusNode(onKeyEvent: _onKeyEvent);
-  Timer? _holdTimer;
-  LogicalKeyboardKey? _heldKey;
-  bool _longPressed = false;
+  KeyDownEvent? _activationDown;
 
-  // Consume Select until key-up so holding the remote enters selection without
-  // first starting playback. Pointer long-press uses the same callback below.
   KeyEventResult _onKeyEvent(FocusNode node, KeyEvent event) {
-    if (widget.onLongPress == null ||
-        !<LogicalKeyboardKey>{
-          LogicalKeyboardKey.select,
-          LogicalKeyboardKey.enter,
-          LogicalKeyboardKey.numpadEnter,
-          LogicalKeyboardKey.space,
-          LogicalKeyboardKey.gameButtonA,
-        }.contains(event.logicalKey)) {
+    final onLongPress = widget.onLongPress;
+    if (!node.hasPrimaryFocus ||
+        onLongPress == null ||
+        !_activationKeys.contains(event.logicalKey)) {
       return KeyEventResult.ignored;
     }
-    if (event is KeyDownEvent && _heldKey == null) {
-      _heldKey = event.logicalKey;
-      _longPressed = false;
-      _holdTimer = Timer(const Duration(milliseconds: 500), () {
-        if (!mounted || !_focusNode.hasFocus || _heldKey == null) return;
-        _longPressed = true;
-        widget.onLongPress?.call();
-      });
-    } else if (event is KeyUpEvent && event.logicalKey == _heldKey) {
-      _holdTimer?.cancel();
-      _heldKey = null;
-      if (!_longPressed) feedbackAction(context, widget.onTap)?.call();
+    final down = _activationDown;
+    if (event is KeyDownEvent && !event.synthesized && down == null) {
+      _activationDown = event;
+    } else if (down != null && event.physicalKey == down.physicalKey) {
+      if (event is KeyUpEvent) {
+        _activationDown = null;
+        if (!event.synthesized) feedbackAction(context, widget.onTap)?.call();
+      } else if (event is KeyRepeatEvent &&
+          !event.synthesized &&
+          event.timeStamp - down.timeStamp >= kLongPressTimeout) {
+        _activationDown = null;
+        onLongPress();
+      }
     }
     return KeyEventResult.handled;
   }
 
   void _setFocused(bool value) {
-    if (!value) {
-      _holdTimer?.cancel();
-      _heldKey = null;
-    }
+    if (!value) _activationDown = null;
     setState(() => _focused = value);
   }
 
   @override
   void dispose() {
-    _holdTimer?.cancel();
     _focusNode.dispose();
     super.dispose();
   }

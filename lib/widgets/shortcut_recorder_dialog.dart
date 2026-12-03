@@ -8,6 +8,7 @@ import '../l10n/app_localizations.dart';
 import '../state/media_shortcuts.dart';
 import '../theme/apple_design.dart';
 import '../theme/shape_scale.dart';
+import '../tv/tv_mode.dart';
 
 /// What the recorder returns. A null result means the dialog was dismissed.
 class ShortcutSelection {
@@ -55,9 +56,13 @@ class _ShortcutRecorderDialog extends StatefulWidget {
 class _ShortcutRecorderDialogState extends State<_ShortcutRecorderDialog>
     with BuildSafeState<_ShortcutRecorderDialog> {
   final FocusNode _focus = FocusNode(debugLabel: 'media-shortcut-recorder');
+  final FocusNode _saveFocus = FocusNode(debugLabel: 'shortcut-save');
+  final FocusNode _retryFocus = FocusNode(debugLabel: 'shortcut-record-again');
   MediaShortcutBinding? _candidate;
   MediaShortcutAction? _conflict;
-  bool _listening = true;
+  PhysicalKeyboardKey? _heldRecordingKey;
+
+  bool get _listening => _candidate == null;
 
   @override
   void initState() {
@@ -74,6 +79,8 @@ class _ShortcutRecorderDialogState extends State<_ShortcutRecorderDialog>
   void dispose() {
     MediaShortcutRecorder.end();
     _focus.dispose();
+    _saveFocus.dispose();
+    _retryFocus.dispose();
     super.dispose();
   }
 
@@ -81,18 +88,25 @@ class _ShortcutRecorderDialogState extends State<_ShortcutRecorderDialog>
     setState(() {
       _candidate = null;
       _conflict = null;
-      _listening = true;
     });
     _focus.requestFocus();
   }
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
-    if (event is! KeyDownEvent || event.synthesized || !_listening) {
+    if (event.physicalKey == _heldRecordingKey) {
+      if (event is KeyRepeatEvent) return KeyEventResult.handled;
+      _heldRecordingKey = null;
+    }
+    if (event is! KeyDownEvent ||
+        event.synthesized ||
+        !_listening ||
+        !node.hasPrimaryFocus) {
       return KeyEventResult.ignored;
     }
     final LogicalKeyboardKey key = event.logicalKey;
-    if (key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.tab) {
-      // Escape closes the dialog; Tab keeps the buttons reachable.
+    if (key == LogicalKeyboardKey.escape ||
+        key == LogicalKeyboardKey.tab ||
+        (key == LogicalKeyboardKey.goBack && TvScope.isActive(context))) {
       return KeyEventResult.ignored;
     }
     if (isMediaShortcutModifierKey(key)) return KeyEventResult.handled;
@@ -108,7 +122,12 @@ class _ShortcutRecorderDialogState extends State<_ShortcutRecorderDialog>
     setState(() {
       _candidate = binding;
       _conflict = widget.conflict(binding);
-      _listening = false;
+    });
+    _heldRecordingKey = event.physicalKey;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_listening && node.hasPrimaryFocus) {
+        (_conflict == null ? _saveFocus : _retryFocus).requestFocus();
+      }
     });
     return KeyEventResult.handled;
   }
@@ -118,10 +137,11 @@ class _ShortcutRecorderDialogState extends State<_ShortcutRecorderDialog>
     final ThemeData theme = Theme.of(context);
     final AppleSemanticColors apple = AppleSemanticColors.of(context);
     final MediaShortcutBinding? candidate = _candidate;
-    final bool canSave = candidate != null && !_listening && _conflict == null;
+    final bool canSave = candidate != null && _conflict == null;
     return Focus(
       focusNode: _focus,
       autofocus: true,
+      skipTraversal: !_listening,
       onKeyEvent: _onKey,
       child: AlertDialog(
         scrollable: true,
@@ -155,7 +175,9 @@ class _ShortcutRecorderDialogState extends State<_ShortcutRecorderDialog>
                 ),
                 decoration: BoxDecoration(
                   color: apple.secondaryFill,
-                  borderRadius: BorderRadius.circular(12 * AppleShape.scaleOf(context)),
+                  borderRadius: BorderRadius.circular(
+                    12 * AppleShape.scaleOf(context),
+                  ),
                   border: Border.all(
                     color: _listening
                         ? Theme.of(context).colorScheme.primary
@@ -172,9 +194,7 @@ class _ShortcutRecorderDialogState extends State<_ShortcutRecorderDialog>
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
-                        _listening
-                            ? context.tr('请按下新的快捷键…')
-                            : (candidate?.label ?? context.tr('未设置')),
+                        candidate?.label ?? context.tr('请按下新的快捷键…'),
                         style: theme.textTheme.bodyLarge?.copyWith(
                           color: _listening
                               ? apple.secondaryLabel
@@ -194,12 +214,13 @@ class _ShortcutRecorderDialogState extends State<_ShortcutRecorderDialog>
                   ),
                 ),
               ],
-              if (!_listening && candidate != null) ...<Widget>[
+              if (candidate != null) ...<Widget>[
                 const SizedBox(height: 6),
                 Align(
                   alignment: Alignment.centerLeft,
                   child: SpringTextButton.icon(
                     key: const ValueKey<String>('shortcut-record-again'),
+                    focusNode: _retryFocus,
                     onPressed: _listenAgain,
                     icon: const Icon(Icons.refresh_rounded, size: 18),
                     label: const TrText('重新录入'),
@@ -223,6 +244,7 @@ class _ShortcutRecorderDialogState extends State<_ShortcutRecorderDialog>
           ),
           SpringFilledButton(
             key: const ValueKey<String>('shortcut-save'),
+            focusNode: _saveFocus,
             onPressed: canSave
                 ? () => Navigator.of(
                     context,

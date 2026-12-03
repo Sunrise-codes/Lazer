@@ -43,6 +43,7 @@ import '../widgets/capsule_navigation_bar.dart';
 import '../widgets/cover_transition.dart';
 import '../widgets/interaction_feedback.dart';
 import '../widgets/listen_together_dialog.dart';
+import '../widgets/media_shortcut_listener.dart';
 import '../widgets/retained_content_switcher.dart';
 import '../widgets/song_comments_view.dart';
 import '../widgets/settings_detail.dart';
@@ -52,6 +53,7 @@ import 'login.dart';
 import '../navigation/pull_down_to_close.dart';
 import '../navigation/system_back_gesture.dart';
 import '../player/now_playing_page.dart';
+import '../player/now_playing_route.dart';
 import '../player/player_page_motion.dart';
 import 'pages.dart';
 import '../ritsu/page.dart';
@@ -949,6 +951,19 @@ class _AppShellState extends State<AppShell>
     });
   }
 
+  void _openNowPlayingFromShortcut() {
+    if (ModalRoute.isCurrentOf(context) ?? true) {
+      _openNowPlaying();
+      return;
+    }
+    final focused = FocusManager.instance.primaryFocus?.context;
+    if (focused == null) return;
+    final route = ModalRoute.of(focused);
+    if (route is PageRoute && route.isCurrent && route is! NowPlayingRoute) {
+      unawaited(openNowPlayingPage(focused, state));
+    }
+  }
+
   void _openNowPlaying() {
     if (_nowPlayingOpen &&
         _nowPlayingMotion.status != AnimationStatus.reverse) {
@@ -1191,7 +1206,13 @@ class _AppShellState extends State<AppShell>
   // -- build ----------------------------------------------------------------
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => MediaShortcutListener(
+    state: state,
+    onOpenNowPlaying: _openNowPlayingFromShortcut,
+    child: _buildShell(context),
+  );
+
+  Widget _buildShell(BuildContext context) {
     final bool sharedBackground = BrowseBackgroundScope.contains(context);
     final Brightness brightness = Theme.of(context).brightness;
     final Color? accent = state.accentSeed;

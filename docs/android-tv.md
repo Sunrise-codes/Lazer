@@ -13,6 +13,11 @@
 手机、桌面和手表的默认大小不变。
 设置中的数值条用左右键调整数值，上下键移动到相邻控件。
 
+在每日推荐或歌单中，用方向键移动到歌曲后，按确认键即可播放。
+按遥控器的 **Info（信息）** 键可以直接打开「正在播放」，按返回键回到原页面。
+要换一个按键，进入「设置 → 交互与快捷键 → 快捷键设置」，选择「打开正在播放」，
+按下新按键，再用确认键保存。
+
 The television presentation is called **大屏幕模式** in the interface. The same
 APK runs on phones, tablets, car head units and Android TV; a Leanback or
 touch-less Android device selects 大屏幕模式 by itself, and

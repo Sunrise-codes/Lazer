@@ -1006,23 +1006,26 @@ class _LazerAppState extends State<LazerApp> with BuildSafeState<LazerApp> {
               if (_state.showFrameStats) const FrameStatsOverlay(),
             ],
           ),
-          home: MediaShortcutListener(
-            state: _state,
-            child: _showOobe
-                ? OobePage(
-                    initialThemeMode: _state.themeMode,
-                    onThemeModeChanged: _state.setThemeMode,
-                    onFinished: () => setState(() => _showOobe = false),
-                  )
-                : _state.deviceIsWatch
-                ? WatchShell(state: _state, round: _state.deviceIsRoundWatch)
-                : AppShell(
-                    key: const ValueKey('app-shell'),
-                    state: _state,
-                    autoCheckUpdates: true,
-                    categorizedSettings: true,
-                  ),
-          ),
+          home: _showOobe || _state.deviceIsWatch
+              ? MediaShortcutListener(
+                  state: _state,
+                  child: _showOobe
+                      ? OobePage(
+                          initialThemeMode: _state.themeMode,
+                          onThemeModeChanged: _state.setThemeMode,
+                          onFinished: () => setState(() => _showOobe = false),
+                        )
+                      : WatchShell(
+                          state: _state,
+                          round: _state.deviceIsRoundWatch,
+                        ),
+                )
+              : AppShell(
+                  key: const ValueKey('app-shell'),
+                  state: _state,
+                  autoCheckUpdates: true,
+                  categorizedSettings: true,
+                ),
         ),
       ),
     );

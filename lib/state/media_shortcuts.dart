@@ -16,6 +16,7 @@ enum MediaShortcutAction {
   volumeDown,
   volumeUp,
   mute,
+  openNowPlaying,
 }
 
 extension MediaShortcutActionLabels on MediaShortcutAction {
@@ -28,6 +29,7 @@ extension MediaShortcutActionLabels on MediaShortcutAction {
     MediaShortcutAction.volumeDown => '减小音量',
     MediaShortcutAction.volumeUp => '增大音量',
     MediaShortcutAction.mute => '静音 / 取消静音',
+    MediaShortcutAction.openNowPlaying => '打开正在播放',
   };
 
   String get detail => switch (this) {
@@ -39,6 +41,7 @@ extension MediaShortcutActionLabels on MediaShortcutAction {
     MediaShortcutAction.volumeDown => '音量降低 5%',
     MediaShortcutAction.volumeUp => '音量提高 5%',
     MediaShortcutAction.mute => '在静音和上次音量之间切换',
+    MediaShortcutAction.openNowPlaying => '查看当前歌曲的播放页面',
   };
 }
 
@@ -112,8 +115,8 @@ class MediaShortcutBinding {
   String toString() => 'MediaShortcutBinding($label)';
 }
 
-/// Defaults use Control so they are unlikely to collide with text editing
-/// (which is skipped while a text field has focus).
+/// Playback controls use Control combinations. The TV remote's Info key opens
+/// the player.
 const Map<MediaShortcutAction, MediaShortcutBinding> kDefaultMediaShortcuts =
     <MediaShortcutAction, MediaShortcutBinding>{
       MediaShortcutAction.playPause: MediaShortcutBinding(
@@ -150,6 +153,9 @@ const Map<MediaShortcutAction, MediaShortcutBinding> kDefaultMediaShortcuts =
         LogicalKeyboardKey.keyM,
         control: true,
       ),
+      MediaShortcutAction.openNowPlaying: MediaShortcutBinding(
+        LogicalKeyboardKey.info,
+      ),
     };
 
 /// Shortcut persistence and lookup helpers.
@@ -161,7 +167,8 @@ class MediaShortcutSettings {
         kDefaultMediaShortcuts,
       );
 
-  /// Missing actions keep their default; an empty value disables an action.
+  /// Missing actions inherit an available default. An empty value disables
+  /// an action.
   static Map<MediaShortcutAction, MediaShortcutBinding?> decode(String? raw) {
     final Map<MediaShortcutAction, MediaShortcutBinding?> result = defaults();
     if (raw == null || raw.isEmpty) return result;
@@ -175,6 +182,15 @@ class MediaShortcutSettings {
         result[action] = value.isEmpty
             ? null
             : MediaShortcutBinding.decode(value);
+      }
+      for (final action in MediaShortcutAction.values) {
+        if (decoded.containsKey(action.name)) continue;
+        final binding = result[action];
+        if (binding != null &&
+            mediaShortcutConflict(result, action: action, binding: binding) !=
+                null) {
+          result[action] = null;
+        }
       }
     } catch (_) {
       // Corrupt preferences fall back to the defaults instead of disabling

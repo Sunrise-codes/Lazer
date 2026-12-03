@@ -15,10 +15,12 @@ class MediaShortcutListener extends StatefulWidget {
   const MediaShortcutListener({
     super.key,
     required this.state,
+    this.onOpenNowPlaying,
     required this.child,
   });
 
   final AppState state;
+  final VoidCallback? onOpenNowPlaying;
   final Widget child;
 
   @override
@@ -58,12 +60,10 @@ class _MediaShortcutListenerState extends State<MediaShortcutListener> {
       widget.state.mediaShortcuts,
       pressed,
     );
-    if (action == null) return KeyEventResult.ignored;
-    _perform(action);
-    return KeyEventResult.handled;
+    return action == null ? KeyEventResult.ignored : _perform(action);
   }
 
-  void _perform(MediaShortcutAction action) {
+  KeyEventResult _perform(MediaShortcutAction action) {
     final AppState state = widget.state;
     switch (action) {
       case MediaShortcutAction.playPause:
@@ -82,7 +82,12 @@ class _MediaShortcutListenerState extends State<MediaShortcutListener> {
         unawaited(state.adjustVolume(0.05));
       case MediaShortcutAction.mute:
         unawaited(state.toggleMute());
+      case MediaShortcutAction.openNowPlaying:
+        final open = widget.onOpenNowPlaying;
+        if (open == null) return KeyEventResult.ignored;
+        open();
     }
+    return KeyEventResult.handled;
   }
 
   bool _isEditingText() {

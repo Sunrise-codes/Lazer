@@ -700,6 +700,8 @@
   "音量提高 5%": "Raise the volume by 5%",
   "静音 / 取消静音": "Mute / Unmute",
   "在静音和上次音量之间切换": "Toggle between muted and the previous volume",
+  "打开正在播放": "Open Now Playing",
+  "查看当前歌曲的播放页面": "Show the player for the current track",
   "未设置": "Not set",
   "设置快捷键": "Set Shortcut",
   "请按下新的快捷键…": "Press a new key combination…",
