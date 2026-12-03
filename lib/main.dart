@@ -38,6 +38,8 @@ import 'diagnostics/exception_policy.dart';
 import 'diagnostics/exception_dialog.dart';
 import 'diagnostics/playback_error_dialog.dart';
 import 'ui/shell.dart';
+import 'ui/plugin_startup_home.dart';
+import 'plugins/plugin_page_navigation.dart';
 import 'theme/apple_design.dart';
 import 'theme/adaptive_app_theme.dart';
 import 'state/app_state.dart';
@@ -460,6 +462,8 @@ class _LazerAppState extends State<LazerApp> with BuildSafeState<LazerApp> {
   late _RootUiSignature _rootUi;
   final BrowseNavigationObserver _browseNavigation = BrowseNavigationObserver();
   late final PluginPageRoutes _pluginPageRoutes;
+  late final PluginPageAddress? _startupPage;
+  final _startupHomeKey = GlobalKey<PluginStartupHomeState>();
   late bool _showOobe;
   late final AppLifecycleListener _playbackLifecycle;
   late final LanRemoteController _remote;
@@ -501,9 +505,11 @@ class _LazerAppState extends State<LazerApp> with BuildSafeState<LazerApp> {
     super.initState();
     _rootUi = _rootUiSignature;
     _showOobe = widget.showOobe;
+    _startupPage = _state.startupPluginPage;
     _pluginPageRoutes = PluginPageRoutes(
       _state,
       showingWelcomeAtRoot: () => _showOobe,
+      pluginPageAtRoot: () => _startupHomeKey.currentState?.visiblePage,
     );
     _state.pluginManager.pageNavigation = _pluginPageRoutes;
     _activeErrorPresenter = UncaughtErrorPresenter(_navigatorKey);
@@ -1006,29 +1012,45 @@ class _LazerAppState extends State<LazerApp> with BuildSafeState<LazerApp> {
               if (_state.showFrameStats) const FrameStatsOverlay(),
             ],
           ),
-          home: _showOobe || _state.deviceIsWatch
-              ? MediaShortcutListener(
-                  state: _state,
-                  child: _showOobe
-                      ? OobePage(
-                          initialThemeMode: _state.themeMode,
-                          onThemeModeChanged: _state.setThemeMode,
-                          onFinished: () => setState(() => _showOobe = false),
-                        )
-                      : WatchShell(
-                          state: _state,
-                          round: _state.deviceIsRoundWatch,
-                        ),
-                )
-              : AppShell(
-                  key: const ValueKey('app-shell'),
-                  state: _state,
-                  autoCheckUpdates: true,
-                  categorizedSettings: true,
-                ),
+          home: _buildHome(),
         ),
       ),
     );
+  }
+
+  Widget _buildHome() {
+    if (_showOobe) {
+      return MediaShortcutListener(
+        state: _state,
+        child: OobePage(
+          initialThemeMode: _state.themeMode,
+          onThemeModeChanged: _state.setThemeMode,
+          onFinished: () => setState(() => _showOobe = false),
+        ),
+      );
+    }
+    final builtIn = _state.deviceIsWatch
+        ? MediaShortcutListener(
+            state: _state,
+            child: WatchShell(state: _state, round: _state.deviceIsRoundWatch),
+          )
+        : AppShell(
+            key: const ValueKey('app-shell'),
+            state: _state,
+            autoCheckUpdates: true,
+            categorizedSettings: true,
+          );
+    final page = _startupPage;
+    return page == null
+        ? builtIn
+        : PluginStartupHome(
+            key: _startupHomeKey,
+            state: _state,
+            page: page,
+            onOpenNowPlaying: () =>
+                _pluginPageRoutes.push(PluginBuiltinPage.nowPlaying),
+            fallback: builtIn,
+          );
   }
 }
 

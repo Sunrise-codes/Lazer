@@ -76,6 +76,7 @@ import '../plugins/plugin_native_api.dart';
 import '../plugins/plugin_native_audio_snapshot.dart';
 import '../plugins/plugin_manifest.dart' show PluginException, PluginManifest;
 import '../plugins/plugin_manager.dart';
+import '../plugins/plugin_page_navigation.dart' show PluginPageAddress;
 import '../plugins/plugin_market.dart';
 import '../platform/android_system_ui.dart';
 
@@ -1258,6 +1259,23 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
   }
 
   AppLanguage language = AppLanguage.system;
+
+  static const _startupPageKey = 'lazer_plugin_startup_page';
+  PluginPageAddress? startupPluginPage;
+
+  Future<void> setStartupPluginPage(PluginPageAddress? page) async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = page == null
+        ? await prefs.remove(_startupPageKey)
+        : await prefs.setStringList(_startupPageKey, [
+            page.pluginId,
+            page.pageId,
+          ]);
+    if (!saved) throw StateError('Could not save the startup page');
+    startupPluginPage = page;
+    notifyListeners();
+  }
+
   Future<void> setLanguage(AppLanguage value) async {
     language = value;
     notifyListeners();
@@ -2897,6 +2915,12 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
 
   Future<void> _restoreStartupAppearance(SharedPreferences store) async {
     final prefs = _AppearancePreferences(store);
+    startupPluginPage = switch (store.get(_startupPageKey)) {
+      [final String owner, final String page]
+          when owner.isNotEmpty && page.isNotEmpty =>
+        PluginPageAddress(owner, page),
+      _ => null,
+    };
     final storedMode = prefs.getString('lazer_theme_mode');
     themeMode = ThemeMode.values.firstWhere(
       (mode) => mode.name == storedMode,

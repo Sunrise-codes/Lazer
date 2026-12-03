@@ -13,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../audio/audio_engine.dart';
 import '../plugins/plugin_extensions.dart';
 import '../plugins/plugin_manager.dart';
+import '../plugins/plugin_page_navigation.dart';
 import '../plugins/plugin_runtime.dart';
 import '../state/app_state.dart';
 import 'plugin_canvas_worker.dart'
@@ -226,6 +227,17 @@ class _PluginCanvasState extends State<PluginCanvasPage>
 
   Future<Object?> _request(Map r, int epoch, {required bool fromAction}) async {
     switch (r['op']) {
+      case 'page_push':
+      case 'page_pop':
+        if (!current(epoch) || ModalRoute.isCurrentOf(context) != true) {
+          return false;
+        }
+        return dispatchPluginPageNavigation(
+          widget.state.pluginManager.pageNavigation,
+          widget.plugin.manifest,
+          r['op'] as String,
+          id: r['id'],
+        );
       case 'playback':
         if (r['playing'] == false) player.pause();
         if (r['seek'] case final int pos) {

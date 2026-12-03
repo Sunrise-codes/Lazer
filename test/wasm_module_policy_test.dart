@@ -75,13 +75,27 @@ void main() {
     });
   }
 
+  test('the 2 MiB code budget counts all function bodies', () {
+    const limit = 2 * 1024 * 1024;
+    for (final size in [512 * 1024, 512 * 1024 + 1, limit]) {
+      final module = wasmModule(codeBytes: size);
+      expect(module.length, greaterThan(size));
+      expect(() => validateWasmPluginModule(module), returnsNormally);
+    }
+    expect(
+      () => validateWasmPluginModule(wasmModule(codeBytes: limit + 1)),
+      throwsA(isA<FormatException>().having(
+        (error) => error.message, 'reason', contains('code exceeds 2 MiB'),
+      )),
+    );
+  });
+
   test(
-    'the module-size limit includes the entire binary, even custom sections',
+    'custom sections cannot spend the extra code allowance',
     () {
       const limit = 2 * 1024 * 1024;
-      final module = wasmModule();
       // Section 0, a three-byte LEB128 size, and a zero-length custom name.
-      Uint8List padded(int length) {
+      Uint8List padded(Uint8List module, int length) {
         final n = length - module.length - 4;
         return Uint8List(length)
           ..setAll(0, module)
@@ -93,11 +107,20 @@ void main() {
           ]);
       }
 
-      expect(() => validateWasmPluginModule(padded(limit)), returnsNormally);
-      expect(
-        () => validateWasmPluginModule(padded(limit + 1)),
-        throwsFormatException,
-      );
+      for (final (module, fileLimit) in [
+        (wasmModule(), limit),
+        (wasmModule(codeBytes: 512 * 1024 + 1), limit + 1),
+        (wasmModule(codeBytes: limit), limit + 1536 * 1024),
+      ]) {
+        expect(
+          () => validateWasmPluginModule(padded(module, fileLimit)),
+          returnsNormally,
+        );
+        expect(
+          () => validateWasmPluginModule(padded(module, fileLimit + 1)),
+          throwsFormatException,
+        );
+      }
     },
   );
 }

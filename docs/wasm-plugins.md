@@ -12,6 +12,8 @@
 
 在 `describe` 返回的 `pages` 数组里注册页面，或使用已有的 `host.add_page`。页面设置 `nowPlaying: true` 即可使用播放器右上角入口，图标取自页面的 `icon`，提示文字取自 `title`。只有一个可用页面时点图标直接打开，有多个时由菜单选择。桌面和移动端共用此规则，停用插件会移除它的入口。普通表单页可直接使用。
 
+同一 Wasm 插件可注册最多 16 个页面。每页都可用 `fullPage: true` 和 `body` 布局树自定义 Flutter 界面，并在「插件管理 → 启动页面」中设为首页。页面声明与 Lua 共用同一格式，`page_event` 同时给出页面 ID 和控件 ID。布局示例见[多页面前端与启动首页](lua-plugins.md#多页面前端与启动首页)。
+
 ```json
 {"providers":[],"pages":[{"id":"notes","title":"歌曲笔记","icon":"lyrics","nowPlaying":true,"elements":[{"type":"text","text":"我的笔记"}]}]}
 ```
@@ -33,6 +35,7 @@
 
 | `request.op` | 参数及结果 |
 | --- | --- |
+| `page_push` / `page_pop` | 当前画布可发送 `{"op":"page_push","id":"detail"}` 或 `{"op":"page_pop"}`。需要 `permissions.navigation`，`reply.value` 为是否受理。 |
 | `playback` | 可选 `playing` 和毫秒位置 `seek`，用于暂停、跳转或继续。 |
 | `lyrics` | 以 `kind:"lyrics"` 返回多批行数据。每行含 `text,time,words`，逐字时间为 `[开始毫秒,时长毫秒,文字]`。 |
 | `audioLevels` | `duration` 为 100 至 10000 毫秒，返回 `[播放位置,低频均方根,平均相邻采样差]` 数组。 |
@@ -97,6 +100,8 @@ main.wasm         # 已编译的 wasm32 二进制，不是 WAT、Base64 或源�
 ```
 
 签名是 `(opPtr, opLen, argsPtr, argsLen, outPtr, outCapacity) -> written`：`op` 是 `host.*` 名字（`http`、`storage_get`、`add_setting`……），`args` 是 UTF-8 JSON 对象，宿主把回复 JSON 写进 `outPtr` 指向的缓冲区并返回字节数；`-1` 表示输出缓冲不足。调用是异步的，因此有导入的模块其导出函数会返回 Promise/Future（宿主运行时已处理，插件作者不用感知）。
+
+主模块可通过 `lazer.host_call` 调用 `page_push`（参数 `{"id":"detail"}`）和 `page_pop`（参数 `{}`），需要 `permissions.navigation:true`。自有页 ID 来自 `add_page` 或 `describe.pages`。内置页仍用 `settings` 等短名，自有页重名时使用 `self:settings`。`pages` 继续列出本插件注册的页面。自有页的查找和返回都使用宿主记录的插件身份。
 
 宿主回复固定为信封：
 
@@ -167,7 +172,9 @@ Wasm 插件的 `stream.url` 只接受绝对 `http(s)` 地址（不带用户名�
 | 检查项 | 上限 |
 | --- | --- |
 | 插件 ZIP / 解压后总量 / 文件数 | 16 MiB / 8 MiB / 256 个文件 |
-| Wasm 模块 / 任一包内文件 | 2 MiB |
+| Wasm 代码（入口模块和 `view.wasm` 分别计算） | 每个模块的函数体合计最多 2 MiB（2,097,152 字节），含局部变量声明和指令。函数体长度字段、段头、数据段和自定义段均计入模块总量。 |
+| 完整 `.wasm` 文件 | 总量最多 3.5 MiB。仅当文件超过 2 MiB 时，函数体以外的字节合计须在 1.5 MiB 以内。 |
+| 其他包内文件 | 每个最多 2 MiB，控制台镜像 `unkernel.wasm.gz` 最多 6 MiB。 |
 | 单次请求 / 单次结果 | 各 256 KiB，按 UTF-8 字节计算 |
 | 线性内存 | 最大 256 页，每页 65,536 字节（共 16 MiB）；缺少显式最大值也会失败 |
 | 函数表（如使用） | 必须声明有限最大值，最多 4,096 项 |

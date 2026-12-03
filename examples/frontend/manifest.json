@@ -1,0 +1,9 @@
+{
+  "id": "example.frontend",
+  "name": "Listening Desk",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "type": "other",
+  "entry": "main.lua",
+  "permissions": { "navigation": true }
+}

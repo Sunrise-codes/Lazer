@@ -177,7 +177,7 @@ end
 | `host.add_page(spec)` | 向设置页注册一个由 Flutter 宿主渲染的插件页面；返回 `true` |
 | `host.page(id)` / `host.pages()` | 读取本插件已注册页面的当前描述或概要列表 |
 | `host.pages.list()` | 列出公共内置页的字符串 ID |
-| `host.pages.page_push(id)` / `host.pages.page_pop()` | 在主窗口打开或退出公共页，插件需声明 `permissions.navigation` |
+| `host.pages.page_push(id)` / `host.pages.page_pop()` | 在主窗口打开本插件页面或内置页，或返回上一页。插件需声明 `permissions.navigation` |
 | `host.update_page(spec)` / `host.set_page_elements(spec)` | 改写页面标题与布局，或整体替换控件列表；返回编辑后的页面 |
 | `host.add_page_element(spec)` / `host.update_page_element(spec)` | 新建控件（可用 `at`、`before`、`after` 定位）或局部改写控件属性 |
 | `host.remove_page_element(spec)` / `host.move_page_element(spec)` | 删除控件或调整控件顺序 |
@@ -413,7 +413,7 @@ return {
 
 `host.pages.list()` 返回 `{"oobe", "settings", "plugins", "now_playing"}`。四项分别对应使用引导、设置、插件管理和正在播放页。插件可以随时枚举或读取这些常量。`host.info().features` 含 `page_navigation` 的宿主支持导航。
 
-在插件清单中加入 `"permissions": {"navigation": true}`，即可在用户点击插件菜单或控件时打开页面。宿主检查每次调用的页名和权限，检查失败时可用 `pcall` 读取错误。
+在插件清单中加入 `"permissions": {"navigation": true}`，即可在用户点击插件菜单或控件时打开页面。`host.info().features` 中的 `plugin_page_navigation` 表示宿主也支持导航到本插件注册的页面。缺少导航权限时可用 `pcall` 捕获错误。
 
 ```lua
 host.pages.page_push(host.pages.oobe)
@@ -421,7 +421,33 @@ host.pages.page_push(host.pages.settings)
 host.pages.page_pop()
 ```
 
-`page_push` 在主窗口受理请求后返回 `true`，插件可继续执行。栈顶已经是同一个由此接口打开的页面时，再次调用也返回 `true`。`page_pop` 退出位于栈顶的公共页，已返回根页或栈顶是其它路由时返回 `false`。主窗口尚未就绪或有模态弹窗挡在上方时，导航请求返回 `false`。重新打开使用引导可查看引导内容，原有的引导完成记录保留。`host.pages()` 继续列出当前插件注册的自定义页面。
+`page_push` 在主窗口受理请求后返回 `true`，插件可继续执行。栈顶已是目标页时再次打开会沿用该页。内置页使用原有短名，其余 ID 在调用者注册的页面中查找。页面尚未注册、主窗口尚未就绪或模态弹窗位于栈顶时返回 `false`。`host.pages()` 列出当前插件注册的自定义页面。
+
+`page_pop` 每次退出一层，可关闭本插件的页面，也可关闭由导航接口打开的公共页。根页、其他插件的页面或模态弹窗位于栈顶时返回 `false`。设置和正在播放入口打开的插件页同样支持返回。停用或卸载插件时，宿主从栈中移除该插件的自有页面。
+
+### 多页面前端与启动首页
+
+一个插件可以在 `describe.pages` 中返回最多 16 个不同 ID 的页面，也可以用 `host.add_page` 在运行时注册。`host.pages.page_push("self:details")` 打开本插件的 `details` 页。`self:` 可用于任意自定义页，尤其适合 `settings` 这样与内置页同名的 ID。系统返回键和 `host.pages.page_pop()` 都可以返回上一页。
+
+设置 `fullPage = true` 后，插件自行排版页面。`body` 是 Flutter 布局树，支持 `row`、`column`、`wrap`、`stack`、`container` 和 `scroll`。用 `{ref = "play"}` 放置 `elements` 中有相同 ID 的控件。可用 `host.update_page` 更换布局，用 `host.update_page_element` 更新一处控件；事件仍带有所属的 `page` 和控件 `id`。未提供 `body` 的页面继续使用原有表单布局。
+
+```lua
+host.add_page({
+  id = "details", title = "详情", fullPage = true,
+  elements = {
+    {id = "heading", type = "section", title = "详情"},
+    {id = "back", type = "button", title = "返回"}
+  },
+  body = {
+    type = "container", padding = 20,
+    child = {type = "column", gap = 12, children = {
+      {ref = "heading"}, {ref = "back"}
+    }}
+  }
+})
+```
+
+要用插件搭建整个前端，在「插件管理 → 启动页面」选择其首页，下次启动便会载入。关闭插件或删除该页时会显示内置首页。在插件首页按系统返回键或 Esc 可回到内置首页。可导入的两页示例见 [`examples/frontend`](../examples/frontend/main.lua)。
 
 ### 开发者控制台
 

@@ -13,10 +13,12 @@ void installLuaHostPages(
     if (!navigationAllowed) {
       throw const FormatException('Navigation permission required');
     }
-    final page = push ? PluginBuiltinPage.fromId(state.toStr(1)) : null;
+    if (push && state.type(1) != LuaType.luaString) {
+      throw const FormatException('Expected a page ID');
+    }
     final accepted = await uiExtensions?.call('pageNavigation', {
-      'operation': push ? 'push' : 'pop',
-      if (page != null) 'page': page.id,
+      'operation': push ? 'page_push' : 'page_pop',
+      if (push) 'page': state.toStr(1),
     });
     state.pushBoolean(accepted == true);
     return 1;
@@ -56,14 +58,3 @@ void installLuaHostPages(
     lua.setTop(top);
   }
 }
-
-/// The receiving isolate resolves the current shell and validates the wire id.
-Future<bool> dispatchLuaPageNavigation(
-  PluginPageNavigation? navigation,
-  Map<String, dynamic> spec,
-) async => switch (spec['operation']) {
-  'push' =>
-    await navigation?.push(PluginBuiltinPage.fromId(spec['page'])) ?? false,
-  'pop' => await navigation?.pop() ?? false,
-  _ => throw const FormatException('Unknown page navigation operation'),
-};

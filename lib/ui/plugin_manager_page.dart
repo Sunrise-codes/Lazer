@@ -10,12 +10,15 @@ import '../l10n/app_localizations.dart';
 import '../platform/plugin_zip_picker.dart'
     if (dart.library.io) '../platform/plugin_zip_picker_io.dart';
 import '../plugins/plugin_manifest.dart';
+import '../plugins/plugin_page_navigation.dart' show PluginPageAddress;
 import '../plugins/plugin_manager.dart';
 import '../state/app_state.dart';
 import '../theme/apple_design.dart';
 import '../widgets/accessible_controls.dart';
 import '../widgets/apple_ui.dart';
 import '../widgets/settings_detail.dart';
+import '../widgets/settings_choice.dart';
+import '../widgets/settings_row.dart';
 import '../widgets/spring_buttons.dart';
 import '../widgets/build_safe_state.dart';
 import '../plugins/plugin_package.dart';
@@ -207,6 +210,19 @@ class _PluginManagerViewState extends State<PluginManagerView>
                     ),
                   ),
                   const SizedBox(height: 18),
+                  if (manager.pluginPages.isNotEmpty ||
+                      widget.state.startupPluginPage != null) ...[
+                    AppleGroupedCard(
+                      margin: EdgeInsets.zero,
+                      child: SettingsRow(
+                        label: '启动页面',
+                        subtitle: '',
+                        expandControl: true,
+                        trailing: _startupPageChoice(context),
+                      ),
+                    ),
+                    const SizedBox(height: 18),
+                  ],
                   if (manager.plugins.isEmpty)
                     const AppleGroupedCard(
                       margin: EdgeInsets.zero,
@@ -253,6 +269,35 @@ class _PluginManagerViewState extends State<PluginManagerView>
           ],
         ),
       ),
+    );
+  }
+
+  Widget _startupPageChoice(BuildContext context) {
+    final selected = widget.state.startupPluginPage;
+    final pages = manager.pluginPages;
+    return SettingsChoice<PluginPageAddress>(
+      key: const ValueKey('plugin-startup-page'),
+      value: selected,
+      onChanged: widget.state.setStartupPluginPage,
+      items: [
+        DropdownMenuItem(child: Text(context.tr('内置首页'))),
+        for (final page in pages)
+          DropdownMenuItem(
+            value: PluginPageAddress(page.pluginId, page.id),
+            child: Text('${page.pluginName} · ${context.tr(page.title)}'),
+          ),
+        if (selected != null &&
+            !pages.any(
+              (page) =>
+                  page.pluginId == selected.pluginId &&
+                  page.id == selected.pageId,
+            ))
+          DropdownMenuItem(
+            value: selected,
+            enabled: false,
+            child: Text('${selected.pluginId} / ${selected.pageId}'),
+          ),
+      ],
     );
   }
 }

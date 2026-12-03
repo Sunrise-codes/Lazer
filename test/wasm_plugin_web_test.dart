@@ -5,9 +5,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:lazer_nextgen/plugins/plugin_manager.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+// ignore: depend_on_referenced_packages
+import 'package:shared_preferences_web/shared_preferences_web.dart';
 
 import 'support/wasm_browser_base_stub.dart'
     if (dart.library.js_interop) 'support/wasm_browser_base.dart';
+import 'support/wasm_code_size_tests.dart';
 import 'support/wasm_execution_tests.dart';
 
 // flutter test serves test/, not web/. Stage the shipped lazer_wasm_worker.js
@@ -25,6 +28,24 @@ void main() {
       setUpAll(() => restoreBase = installWorkerBase(_base));
       tearDownAll(() => restoreBase());
       group('executor', wasmExecutionTests);
+      test('ZIP installs and restores 2 MiB of code per Wasm module', () async {
+        SharedPreferencesPlugin.registerWith(null);
+        SharedPreferences.resetStatic();
+        var manager = PluginManager();
+        Future<void> dispose() async {
+          manager.dispose();
+          await manager.shutdownSettled;
+        }
+
+        addTearDown(dispose);
+        await checkWasmCodeSizeInstallation(manager, () async {
+          await dispose();
+          SharedPreferences.resetStatic();
+          manager = PluginManager();
+          await manager.restore();
+          return manager;
+        });
+      }, timeout: const Timeout(Duration(minutes: 2)));
       test(
         'Web manager restores binary bytes and starts a fresh Worker on enable',
         () async {

@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 
 import 'plugin_manifest.dart';
+import 'plugin_page_body.dart';
+
+export 'plugin_page_body.dart';
 
 /// 插件页面 `text_field` 里 `value` 的长度上限。
 ///
@@ -891,6 +894,8 @@ class LuaPluginPage {
     required this.icon,
     required this.elements,
     this.layout = const LuaPluginPageLayout(),
+    this.body,
+    this.fullPage = false,
     this.nowPlaying = false,
     this.canvas = false,
     this.landscape = false,
@@ -904,6 +909,8 @@ class LuaPluginPage {
   final String icon;
   final List<LuaPluginPageElement> elements;
   final LuaPluginPageLayout layout;
+  final LuaPluginPageNode? body;
+  final bool fullPage;
   final bool nowPlaying, canvas, landscape;
 
   static final RegExp _idPattern = RegExp(r'^[a-zA-Z0-9_.-]{1,64}$');
@@ -915,12 +922,22 @@ class LuaPluginPage {
     required String pluginId,
     required String pluginName,
     required Map<String, dynamic> spec,
+  }) => LuaPluginPage._parse(pluginId, pluginName, spec);
+
+  factory LuaPluginPage._parse(
+    String pluginId,
+    String pluginName,
+    Map<String, dynamic> spec, {
+    LuaPluginPage? inheritBodyFrom,
   }) {
     final id = spec['id'];
     final title = spec['title'] ?? spec['label'];
     final subtitle = spec['subtitle'] ?? spec['description'] ?? '';
     final icon = spec['icon'] ?? 'extension';
-    final items = spec['elements'] ?? spec['children'];
+    final items =
+        spec['elements'] ??
+        spec['children'] ??
+        (spec['body'] is Map ? const [] : null);
     // Lua's empty table may arrive as a map; it has the same empty contents.
     final rawElements = items is Map && items.isEmpty ? const [] : items;
     if (id is! String ||
@@ -970,6 +987,34 @@ class LuaPluginPage {
       landscape: spec['orientation'] == 'landscape',
       elements: List.unmodifiable(elements),
       layout: layout,
+      fullPage: spec['fullPage'] == true,
+      body: inheritBodyFrom != null
+          ? inheritBodyFrom._bodyForIds(ids)
+          : switch (spec['body']) {
+              null || false => null,
+              final raw => LuaPluginPageNode.fromSpec(raw, ids),
+            },
+    );
+  }
+
+  static Set<String> _ids(List<LuaPluginPageElement> elements) => {
+    for (final element in elements) ?element.id,
+  };
+
+  LuaPluginPageNode? _bodyForIds(
+    Set<String> ids, {
+    String? previousId,
+    String? replacementId,
+  }) {
+    final tree = body;
+    if (tree == null ||
+        elements.every((item) => item.id == null || ids.contains(item.id))) {
+      return tree;
+    }
+    return tree.retainReferences(
+      ids,
+      previousId: previousId,
+      replacementId: replacementId,
     );
   }
 
@@ -980,6 +1025,8 @@ class LuaPluginPage {
     'subtitle': subtitle,
     'icon': icon,
     'layout': layout.toJson(),
+    if (fullPage) 'fullPage': true,
+    if (body != null) 'body': body!.toSpec(),
     if (nowPlaying) 'nowPlaying': true,
     if (canvas) 'surface': 'canvas',
     if (landscape) 'orientation': 'landscape',
@@ -1007,6 +1054,8 @@ class LuaPluginPage {
           page['title'] = entry.value;
         case 'description':
           page['subtitle'] = entry.value;
+        case 'children':
+          page['elements'] = entry.value;
         case 'layout':
           if (entry.value is Map) {
             geometry.addAll(Map<String, Object?>.from(entry.value as Map));
@@ -1022,10 +1071,11 @@ class LuaPluginPage {
         base: layout,
       ).toJson();
     }
-    return LuaPluginPage.fromSpec(
-      pluginId: pluginId,
-      pluginName: pluginName,
-      spec: spec,
+    return LuaPluginPage._parse(
+      pluginId,
+      pluginName,
+      spec,
+      inheritBodyFrom: page.containsKey('body') ? null : this,
     );
   }
 
@@ -1035,6 +1085,8 @@ class LuaPluginPage {
     String? icon,
     LuaPluginPageLayout? layout,
     List<LuaPluginPageElement>? elements,
+    LuaPluginPageNode? body,
+    bool? fullPage,
   }) => LuaPluginPage(
     pluginId: pluginId,
     pluginName: pluginName,
@@ -1044,6 +1096,11 @@ class LuaPluginPage {
     icon: icon ?? this.icon,
     elements: List.unmodifiable(elements ?? this.elements),
     layout: layout ?? this.layout,
+    body: body ??
+        (elements == null || this.body == null
+            ? this.body
+            : _bodyForIds(_ids(elements))),
+    fullPage: fullPage ?? this.fullPage,
     nowPlaying: nowPlaying,
     canvas: canvas,
     landscape: landscape,
@@ -1145,6 +1202,7 @@ abstract final class LuaPluginPageEditor {
             'icon': page.icon,
             'elements': page.elements.length,
             'layout': page.layout.toJson(),
+            if (page.fullPage) 'fullPage': true,
           },
       ];
     }
@@ -1281,7 +1339,16 @@ abstract final class LuaPluginPageEditor {
       throw const FormatException('Duplicate plugin page element id');
     }
     final elements = <LuaPluginPageElement>[...page.elements]..[index] = next;
-    return page.copyWith(elements: elements);
+    return page.copyWith(
+      elements: elements,
+      body: element.id == next.id || page.body == null
+          ? null
+          : page._bodyForIds(
+              LuaPluginPage._ids(elements),
+              previousId: element.id,
+              replacementId: next.id,
+            ),
+    );
   }
 
   static LuaPluginPage _moveElement(

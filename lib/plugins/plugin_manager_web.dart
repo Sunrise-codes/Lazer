@@ -3,6 +3,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -18,6 +19,8 @@ import 'lua_plugin_runtime.dart';
 import 'lua_theme_engine.dart';
 import 'plugin_manifest.dart';
 
+import 'wasm/wasm_module_policy.dart';
+import 'wasm/wasm_module_store_web.dart';
 import 'wasm_console.dart';
 import 'wasm_console_web.dart';
 import 'plugin_page_navigation.dart';
@@ -369,7 +372,7 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
             plugin.filesystemGranted = value['filesystemGranted'] == true;
           } else {
             plugin.networkGranted = manifest.domains.isNotEmpty && value['networkGranted'] == true;
-            if (!plugin.enabled) _decodeWasm(value['moduleBase64']);
+            if (!plugin.enabled) await _readWasm(manifest.id, value, 'module');
           }
           final grants = value['dataGranted'];
           if (grants is List) {
@@ -407,7 +410,7 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
     final prefs = await SharedPreferences.getInstance();
     final record =
         jsonDecode(prefs.getString(_key(plugin.manifest.id)) ?? '{}') as Map;
-    return _decodeWasm(record['viewModuleBase64']);
+    return _readWasm(plugin.manifest.id, record, 'viewModule');
   }
 
   Future<WasmConsoleSession> openConsole(InstalledPlugin plugin, String language) async {
@@ -418,8 +421,18 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
     return prepareWasmConsole(plugin.manifest.id, spec, language);
   }
 
-  static Uint8List _decodeWasm(Object? encoded) {
-    const maxEncodedLength = ((maxPluginFileBytes + 2) ~/ 3) * 4;
+  static Future<Uint8List> _readWasm(String id, Map record, String field) async {
+    final bundle = record['wasmBundle'];
+    if (bundle != null) {
+      if (bundle is! String || bundle.length != 64) {
+        throw const FormatException('Invalid persisted Wasm bundle');
+      }
+      final bytes = await readStoredWasmModule('$id/$bundle', field);
+      validateWasmModuleBytes(bytes);
+      return bytes;
+    }
+    final encoded = record['${field}Base64'];
+    const maxEncodedLength = ((maxWasmModuleBytes + 2) ~/ 3) * 4;
     if (encoded is! String || encoded.length > maxEncodedLength ||
         encoded.length % 4 != 0) {
       throw const FormatException('Invalid persisted Wasm module');
@@ -429,7 +442,7 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
     return bytes;
   }
 
-  PluginRuntime _createRuntime(InstalledPlugin plugin, Map record) {
+  Future<PluginRuntime> _createRuntime(InstalledPlugin plugin, Map record) async {
       final metadata = record['manifest'];
       if (metadata is! Map || metadata['id'] != plugin.manifest.id) {
         throw const FormatException('Mismatched installed plugin record');
@@ -441,6 +454,7 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
             : <String, String>{};
         late final WasmPluginRuntime wasm;
         bool active() =>
+            !_disposed &&
             plugin.enabled &&
             _plugins.contains(plugin) &&
             identical(plugin.runtime, wasm) &&
@@ -462,6 +476,7 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
           onPlayerMenuItemAdded: (spec) => _registerPlayerMenuItem(plugin, spec),
           onPageAdded: (spec) => _registerPage(plugin, spec),
           onPageEdited: (spec) => _editPage(plugin, spec),
+          pageNavigation: () => active() ? pageNavigation : null,
           onPlayerControl: (spec) => plugin.dataAccess.dispatch(
             spec,
             prompt: (permission) async {
@@ -488,7 +503,7 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
           },
         );
         wasm = WasmPluginRuntime(
-          moduleBytes: _decodeWasm(record['moduleBase64']),
+          moduleBytes: await _readWasm(plugin.manifest.id, record, 'module'),
           hostBridge: bridge,
         );
         return wasm;
@@ -567,7 +582,7 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
       plugin.settings.clear();
       plugin.playerMenuItems.clear();
       plugin.pages.clear();
-      final runtime = _createRuntime(plugin, record);
+      final runtime = await _createRuntime(plugin, record);
       plugin.dataAccess.resume();
       plugin.runtime = runtime;
       await runtime.start();
@@ -653,13 +668,14 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
     }
   }
 
-  Map<String, dynamic> _installRecord(InstalledPlugin plugin, PluginPackage package) => {
+  Map<String, dynamic> _installRecord(InstalledPlugin plugin, PluginPackage package, String? wasmBundle) => {
     'manifest': plugin.manifest.toJson(),
     'sources': package.sources,
     'resources': package.resources,
-    if (plugin.manifest.supportsCanvas)
+    if (wasmBundle != null) 'wasmBundle': wasmBundle,
+    if (wasmBundle == null && plugin.manifest.supportsCanvas)
       'viewModuleBase64': base64Encode(package.files[wasmPageModuleName]!),
-    if (plugin.manifest.runtime == PluginRuntimeKind.wasm)
+    if (wasmBundle == null && plugin.manifest.runtime == PluginRuntimeKind.wasm)
       'moduleBase64': base64Encode(package.files[plugin.manifest.entry]!),
     'enabled': plugin.enabled,
     // An upgrade keeps settings and enabled state, never the old grants.
@@ -754,7 +770,13 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
       }
       final plugin = InstalledPlugin(manifest, enabled: previous?.enabled ?? true);
       if (previous != null) plugin.settingValues.addAll(previous.settingValues);
-      final record = _installRecord(plugin, package);
+      final entry = package.files[manifest.entry]!;
+      final view = package.files[wasmPageModuleName];
+      final bundle = manifest.runtime == PluginRuntimeKind.wasm
+          ? sha256.convert(bytes).toString()
+          : null;
+      final previousBundle = previousRecord?['wasmBundle'];
+      final record = _installRecord(plugin, package, bundle);
       previous?.dataAccess.suspend();
       try {
         await beforeChange?.call(manifest.id);
@@ -768,6 +790,9 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
       _plugins.remove(previous);
       _plugins.add(plugin);
       try {
+        if (bundle != null) {
+          await writeStoredWasmModules('${manifest.id}/$bundle', entry: entry, view: view);
+        }
         if (manifest.consoleImage != null) {
           await storeConsoleImage(manifest.id, package.files[manifest.consoleImage]!);
         }
@@ -784,6 +809,9 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
         if (previous?.manifest.consoleImage != null && manifest.consoleImage == null) {
           await removeConsoleImage(manifest.id);
         }
+        if (previousBundle is String && previousBundle != bundle) {
+          await writeStoredWasmModules('${manifest.id}/$previousBundle');
+        }
         return plugin;
       } catch (_) {
         plugin.dataAccess.suspend();
@@ -798,6 +826,9 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
           await prefs.remove(key);
         } else {
           await prefs.setString(key, previousRaw);
+        }
+        if (bundle != null && bundle != previousBundle) {
+          try { await writeStoredWasmModules('${manifest.id}/$bundle'); } catch (_) {}
         }
         if (previous != null) {
           _plugins.add(previous);
@@ -1046,10 +1077,13 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
       plugin.pages.clear();
       MediaRequestRules.remove(id);
       final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_key(id));
+      final bundle = raw == null ? null : (jsonDecode(raw) as Map)['wasmBundle'];
       await prefs.remove(_key(id));
       _plugins.remove(plugin);
       _notify();
       try {
+        if (bundle is String) await writeStoredWasmModules('$id/$bundle');
         if (plugin.manifest.consoleImage != null) await removeConsoleImage(id);
       } finally {
         await afterChange?.call();

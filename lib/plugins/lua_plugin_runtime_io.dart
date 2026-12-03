@@ -349,9 +349,11 @@ class LuaPluginRuntime implements PluginRuntime {
               onPageEdited == null
                   ? throw const FormatException('Plugin pages are unavailable')
                   : await onPageEdited!(spec),
-            'pageNavigation' => await dispatchLuaPageNavigation(
+            'pageNavigation' => await dispatchPluginPageNavigation(
               pageNavigation?.call(),
-              spec,
+              manifest,
+              spec['operation'] as String,
+              id: spec['page'],
             ),
             'playerControl' =>
               onPlayerControl == null
@@ -1589,6 +1591,7 @@ $luaDevModules
       'pages',
       'page_edit',
       'page_navigation',
+      'plugin_page_navigation',
       'timer',
       'filesystem',
       'appearance',

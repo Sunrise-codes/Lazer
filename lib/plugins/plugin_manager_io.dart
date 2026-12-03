@@ -714,10 +714,11 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
       hasImage |= isImage;
       final isModule = name == (fileName ?? manifest.entry);
       final isResource = resources != null && isPluginTextResource(name);
-      final bytes = isModule || isResource ? await _readInstalledFile(file) : null;
+      final limit = pluginFileSizeLimit(name);
+      final bytes = isModule || isResource ? await _readInstalledFile(file, limit: limit) : null;
       final size = bytes?.length ?? await file.length();
       total += size;
-      if (++count > maxPluginFiles || size > (isImage ? maxConsoleImageBytes : maxPluginFileBytes) ||
+      if (++count > maxPluginFiles || size > limit ||
           total > maxPluginUnpackedBytes) {
         throw const FormatException('插件解压后体积过大。');
       }
@@ -742,6 +743,7 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
         final module = await _readWasmEntry(directory, plugin.manifest, resources: resources);
         late final WasmPluginRuntime wasm;
         bool active() =>
+            !_disposed &&
             plugin.enabled &&
             _plugins.contains(plugin) &&
             identical(plugin.runtime, wasm) &&
@@ -763,6 +765,7 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
           onPlayerMenuItemAdded: (spec) => _registerPlayerMenuItem(plugin, spec),
           onPageAdded: (spec) => _registerPage(plugin, spec),
           onPageEdited: (spec) => _editPage(plugin, spec),
+          pageNavigation: () => active() ? pageNavigation : null,
           onPlayerControl: (spec) => plugin.dataAccess.dispatch(
             spec,
             prompt: (permission) async {

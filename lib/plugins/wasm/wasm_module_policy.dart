@@ -1,7 +1,10 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-const maxWasmModuleBytes = 2 * 1024 * 1024;
+const maxWasmCodeBytes = 2 * 1024 * 1024;
+const _originalModuleBytes = 2 * 1024 * 1024;
+const _maxLargeModuleOverhead = _originalModuleBytes - 512 * 1024;
+const maxWasmModuleBytes = maxWasmCodeBytes + _maxLargeModuleOverhead;
 const maxWasmMemoryPages = 256; // Wasm pages are 64 KiB.
 const maxWasmTableElements = 4096;
 const maxWasmMessageBytes = 256 * 1024;
@@ -25,7 +28,7 @@ bool wasmDeclaresImports(Uint8List bytes) {
 /// type-check code. Bound declarations *before* either engine can expand a
 /// compressed count (locals, initial memory/table, branch vectors, etc.).
 void validateWasmPluginModule(Uint8List bytes) {
-  if (bytes.length > maxWasmModuleBytes) _reject('module exceeds 2 MiB');
+  if (bytes.length > maxWasmModuleBytes) _reject('module exceeds 3.5 MiB');
   final r = _Reader(bytes, 0, bytes.length);
   for (final b in const [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]) {
     if (r.byte() != b) _reject('expected a core WebAssembly v1 module');
@@ -135,7 +138,7 @@ void validateWasmPluginModule(Uint8List bytes) {
         for (var i = 0; i < bodies; i++) {
           final size = s.u32();
           codeBytes += size;
-          if (codeBytes > 512 * 1024) _reject('code exceeds 512 KiB');
+          if (codeBytes > maxWasmCodeBytes) _reject('code exceeds 2 MiB');
           final body = s.slice(size);
           final groups = body.count(1024);
           var perFunction = 0;
@@ -160,6 +163,10 @@ void validateWasmPluginModule(Uint8List bytes) {
         _reject('unsupported core section $id');
     }
     if (!s.done) _reject('trailing section data');
+  }
+  if (bytes.length > _originalModuleBytes &&
+      bytes.length - codeBytes > _maxLargeModuleOverhead) {
+    _reject('non-code bytes exceed 1.5 MiB in a module larger than 2 MiB');
   }
   if (memories != 1 || exports['memory'] != (2, 0)) {
     _reject('missing exported memory');

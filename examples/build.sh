@@ -34,7 +34,7 @@ if not os.path.isabs(output):
     output = os.path.join(root, output)
 os.makedirs(output, exist_ok=True)
 
-projects = ["gateway-mock", "theme-plugin"]
+projects = ["gateway-mock", "theme-plugin", "frontend"]
 
 for project in projects:
     source = os.path.join(root, project)

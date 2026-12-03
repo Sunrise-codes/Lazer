@@ -7,6 +7,7 @@ import 'package:archive/archive.dart';
 
 import 'plugin_manifest.dart';
 
+import 'wasm/wasm_module_policy.dart';
 import 'wasm_console.dart';
 
 const maxPluginArchiveBytes = 16 * 1024 * 1024;
@@ -14,9 +15,18 @@ const maxPluginFileBytes = 2 * 1024 * 1024;
 const maxPluginUnpackedBytes = 8 * 1024 * 1024;
 const maxPluginFiles = 256;
 
+int pluginFileSizeLimit(String name) {
+  if (name.endsWith('.wasm')) return maxWasmModuleBytes;
+  if (name.split('/').last == wasmConsoleImageName) return maxConsoleImageBytes;
+  return maxPluginFileBytes;
+}
+
 void validateWasmModuleBytes(Uint8List bytes) {
+  if (bytes.length > maxPluginFileBytes) {
+    validateWasmPluginModule(bytes);
+    return;
+  }
   const header = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
-  if (bytes.length > maxPluginFileBytes) throw const FormatException('插件解压后体积过大。');
   for (var i = 0; i < header.length; i++) {
     if (bytes.length <= i || bytes[i] != header[i]) {
       throw const FormatException('Wasm 插件入口必须是 WebAssembly v1 二进制模块。');
@@ -84,8 +94,7 @@ PluginPackage decodePluginPackage(Uint8List bytes) {
       throw const FormatException('插件文件过多。');
     }
     // Check the ZIP's stated size before inflation, then check the actual bytes.
-    final limit = name.split('/').last == wasmConsoleImageName
-        ? maxConsoleImageBytes : maxPluginFileBytes;
+    final limit = pluginFileSizeLimit(name);
     if (file.size > limit ||
         total + file.size > maxPluginUnpackedBytes) {
       throw const FormatException('插件解压后体积过大。');

@@ -21,7 +21,7 @@ class WasmPluginRuntime implements PluginRuntime {
   }) : _module = _copyModule(moduleBytes);
 
   static Uint8List _copyModule(Uint8List bytes) {
-    if (bytes.length > maxWasmModuleBytes) throw const FormatException('Wasm module exceeds 2 MiB');
+    if (bytes.length > maxWasmModuleBytes) throw const FormatException('Wasm module exceeds 3.5 MiB');
     return Uint8List.fromList(bytes);
   }
 

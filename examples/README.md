@@ -1,16 +1,17 @@
 # Lazer Lua 插件示例
 
-两个可以直接导入 Lazer 的 Lua 插件项目，用来演示宿主公开的两类扩展：
+这些示例可打包为 ZIP 后直接导入 Lazer。
 
 | 目录 | 插件类型 | 演示内容 |
 | --- | --- | --- |
 | [`gateway-mock/`](gateway-mock/README.md) | 音乐网关（provider） | 平台描述、密码登录、会话、搜索、首页、专辑/歌手/歌单、收藏、歌词、电台、排行榜，以及**完全离线**的可播放音频 |
 | [`theme-plugin/`](theme-plugin/README.md) | 声明式主题（skin） | `describe` + `theme` 操作、主题令牌、布局令牌、歌词动效参数 |
+| [`frontend/`](frontend/main.lua) | 多页面前端 | 自定义启动首页、详情页、按键导航和跨页更新 |
 
 完整开发文档：**<https://lazer.naominet.dev/docs>**  
 （客户端仓库内对应 `docs/lua-plugins.md`，包含清单、权限、`host.*` 接口、主题令牌和网关契约。）
 
-两个插件都使用清单 API 版本 1，不包含原生代码、动态库、远程脚本或第三方依赖。协议：**WTFPL v2**，全文见 [`LICENSE`](LICENSE)。
+这些插件都使用清单 API 版本 1。协议见 [`LICENSE`](LICENSE)。
 
 ## 目录结构
 
@@ -28,6 +29,9 @@ examples/
 │  ├─ tone_server.lua            # 127.0.0.1 上的 Range HTTP 服务
 │  ├─ README.md
 │  └─ LICENSE
+├─ frontend/
+│  ├─ manifest.json
+│  └─ main.lua                   # 两个 Flutter 页面与事件处理
 └─ theme-plugin/
    ├─ manifest.json
    ├─ main.lua                   # describe + theme 操作
@@ -63,6 +67,7 @@ cd examples
 ```text
 dist/example.gateway-mock-1.0.0.zip
 dist/example.theme-atelier-1.0.0.zip
+dist/example.frontend-1.0.0.zip
 ```
 
 ZIP 根目录就是 `manifest.json`、入口 `main.lua` 和依赖的 Lua 模块，符合插件管理器的安装要求。
@@ -74,6 +79,8 @@ ZIP 根目录就是 `manifest.json`、入口 `main.lua` 和依赖的 Lua 模块�
 3. 在音源选择里选中 Mockwave，用任意账号 + 任意非空密码登录。
 4. 导入 `dist/example.theme-atelier-1.0.0.zip` 并启用，皮肤立即生效。
 
+要试用多页前端，导入并启用 `dist/example.frontend-1.0.0.zip`。在「插件管理 → 启动页面」选择 **Listening Desk · Listening Desk**，重启应用。从首页打开 **Preferences**，切换 **Focus mode** 并按 **Back to desk**，首页会显示刚选的状态。按系统返回键或 Esc 可回到内置首页。要恢复默认启动方式，在同一设置中选择「内置首页」。
+
 主题插件和网关插件互相独立：禁用主题不会影响已登录的网关，禁用网关也不会移除皮肤。同一时间只有一个已启用插件能提供主题（第一个启动成功的主题生效）。
 
 ## 权限
@@ -83,12 +90,13 @@ ZIP 根目录就是 `manifest.json`、入口 `main.lua` 和依赖的 Lua 模块�
 | gateway-mock | `storage` | 登录后保存会话、收藏列表 |
 | gateway-mock | `socketServer: ["127.0.0.1:0"]` | 第一次点播放时申请；只监听 IPv4 回环，端口由系统分配 |
 | theme-plugin | 无 | — |
+| frontend | `navigation` | 打开插件详情页或内置播放器，以及从详情页返回 |
 
 网关不声明 `network`、`filesystem`、`websocket` 或数据权限，也不会读取曲库、账号资料或播放历史。浏览器版不能监听 TCP，因此网关在 Web 上只能浏览、不能播放；这是宿主的平台限制，插件会返回 `503` 而不是假装成功。
 
 ## 验证
 
-这两个示例在宿主运行时里做过契约验证：
+示例通过宿主运行时验证：
 
 - 清单通过 `PluginManifest` 校验，ZIP 由 `PluginManager.importZip` 安装并启动；
 - 网关的 `describe`、`loginPassword`、`session`、`search`、`homeFeed`、`lyrics`、`favorites`、`stream`、`logout` 均有真实调用；

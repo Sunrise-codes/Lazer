@@ -212,7 +212,7 @@ class PluginManifest {
   /// listener already makes, not to a mid-playback dialog.
   final bool appearance;
 
-  /// Allows Lua to open and dismiss public built-in pages in the main window.
+  /// Allows a plugin to navigate its own pages and the public built-in pages.
   final bool navigation;
   final List<String> dataPermissions;
   static const Set<String> dataScopes = {

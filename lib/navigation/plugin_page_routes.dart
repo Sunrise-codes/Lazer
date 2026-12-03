@@ -1,23 +1,33 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../animation/view_transitions.dart';
 import '../player/now_playing_route.dart';
+import '../plugins/plugin_manager.dart';
 import '../plugins/plugin_page_navigation.dart';
+import '../plugins/plugin_runtime.dart';
 import '../state/app_state.dart';
 import '../ui/oobe_page.dart';
 import '../ui/plugin_manager_page.dart';
+import '../ui/plugin_settings.dart';
 import '../ui/settings_page.dart';
 import '../widgets/settings_detail.dart';
 
 /// Routes exposed by the main window to installed plugins and its Lua console.
 class PluginPageRoutes extends NavigatorObserver
     implements PluginPageNavigation {
-  PluginPageRoutes(this.state, {required this.showingWelcomeAtRoot});
+  PluginPageRoutes(
+    this.state, {
+    required this.showingWelcomeAtRoot,
+    this.pluginPageAtRoot,
+  });
 
   final AppState state;
   final bool Function() showingWelcomeAtRoot;
+  final PluginPageAddress? Function()? pluginPageAtRoot;
   final _opened = <Route<void>, PluginBuiltinPage>{};
   Route<dynamic>? _top;
 
@@ -78,13 +88,128 @@ class PluginPageRoutes extends NavigatorObserver
   }
 
   @override
-  Future<bool> pop() async {
+  bool pushOwned(PluginPageAddress address) {
     final nav = navigator;
     final top = _top;
-    if (nav == null || top == null || !_opened.containsKey(top)) return false;
-    if (!top.isCurrent || top.popDisposition != RoutePopDisposition.pop) {
+    if (nav == null || top is! PageRoute || !top.isCurrent) return false;
+    final owner = state.pluginManager.plugins
+        .where((plugin) => plugin.manifest.id == address.pluginId)
+        .firstOrNull;
+    if (owner == null || !owner.enabled || owner.runtime == null) return false;
+    final page = owner.pages
+        .where((page) => page.id == address.pageId)
+        .firstOrNull;
+    if (page == null) return false;
+    if (top.isFirst && pluginPageAtRoot?.call() == address) return true;
+    if (top.settings.arguments == address &&
+        (top is! _PluginPageRoute || top.isRegistered)) {
+      return true;
+    }
+    unawaited(
+      nav.push<void>(
+        _PluginPageRoute(state, owner, address, canvas: page.canvas),
+      ),
+    );
+    return true;
+  }
+
+  @override
+  Future<bool> pop({String? pluginId}) async {
+    final nav = navigator;
+    final top = _top;
+    if (nav == null ||
+        top is! PageRoute ||
+        !top.isCurrent ||
+        top.isFirst ||
+        top.popDisposition != RoutePopDisposition.pop) {
       return false;
     }
+    final address = top.settings.arguments;
+    if (address is PluginPageAddress) {
+      if (address.pluginId != pluginId ||
+          (top is _PluginPageRoute && !top.isRegistered)) {
+        return false;
+      }
+    } else if (!_opened.containsKey(top)) {
+      return false;
+    }
+    if (top.subtreeContext == null) {
+      nav.pop();
+      return true;
+    }
     return nav.maybePop();
+  }
+}
+
+class _PluginPageRoute extends ApplePageRoute<void> {
+  _PluginPageRoute(
+    AppState state,
+    this.owner,
+    this.address, {
+    required bool canvas,
+  }) : manager = state.pluginManager,
+       runtime = owner.runtime!,
+       super(
+         settings: RouteSettings(name: address.routeName, arguments: address),
+         fullscreenDialog: canvas,
+         builder: (context) {
+           void back() {
+             if (ModalRoute.isCurrentOf(context) == true) {
+               unawaited(Navigator.of(context).maybePop());
+             }
+           }
+
+           return Listener(
+             onPointerDown: (event) {
+               if (event.buttons == kBackMouseButton) back();
+             },
+             child: CallbackShortcuts(
+               bindings: {
+                 const SingleActivator(LogicalKeyboardKey.escape): back,
+                 const SingleActivator(LogicalKeyboardKey.goBack): back,
+                 const SingleActivator(LogicalKeyboardKey.arrowLeft, alt: true):
+                     back,
+               },
+               child: Focus(
+                 autofocus: true,
+                 child: LuaPluginPageView(
+                   state: state,
+                   pluginId: address.pluginId,
+                   pageId: address.pageId,
+                 ),
+               ),
+             ),
+           );
+         },
+       );
+
+  final PluginManager manager;
+  final InstalledPlugin owner;
+  final PluginRuntime runtime;
+  final PluginPageAddress address;
+
+  bool get isRegistered =>
+      owner.enabled &&
+      identical(owner.runtime, runtime) &&
+      manager.plugins.contains(owner) &&
+      owner.pages.any((page) => page.id == address.pageId);
+
+  @override
+  void install() {
+    super.install();
+    manager.addListener(_checkRegistration);
+  }
+
+  void _checkRegistration() {
+    if (!isActive || isRegistered) return;
+    scheduleMicrotask(() {
+      if (isActive && !isRegistered) navigator!.removeRoute(this);
+    });
+  }
+
+  @override
+  void dispose() {
+    manager.removeListener(_checkRegistration);
+    super.dispose();
   }
 }

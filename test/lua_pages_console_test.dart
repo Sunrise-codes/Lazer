@@ -12,6 +12,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 class _Navigation implements PluginPageNavigation {
   final stack = <PluginBuiltinPage>[];
   final calls = <String>[];
+  final owned = <PluginPageAddress>[];
+  String? lastPopCaller;
 
   @override
   Future<bool> push(PluginBuiltinPage page) async {
@@ -22,7 +24,14 @@ class _Navigation implements PluginPageNavigation {
   }
 
   @override
-  bool pop() {
+  bool pushOwned(PluginPageAddress address) {
+    owned.add(address);
+    return address.pageId == 'custom' || address.pageId == 'settings';
+  }
+
+  @override
+  bool pop({String? pluginId}) {
+    lastPopCaller = pluginId;
     calls.add('pop');
     if (stack.isEmpty) return false;
     stack.removeLast();
@@ -137,11 +146,22 @@ end}
           'value': true,
         });
       }
-      final unknown = await granted.invoke('push', {'page': 'private'}) as Map;
-      expect(unknown['ok'], false);
-      expect(unknown['value'], contains('Unknown built-in page'));
+      for (final id in ['custom', 'self:settings', 'private']) {
+        expect(await granted.invoke('push', {'page': id}), {
+          'ok': true,
+          'value': id != 'private',
+        });
+      }
+      expect(routes.owned, [
+        for (final pageId in ['custom', 'settings', 'private'])
+          PluginPageAddress('test.lua-pages', pageId),
+      ]);
+      final invalid = await granted.invoke('push', {'page': 7}) as Map;
+      expect(invalid['ok'], false);
+      expect(invalid['value'], contains('Expected a page ID'));
       expect(routes.calls, _ids);
       expect(await granted.invoke('pop'), {'ok': true, 'value': true});
+      expect(routes.lastPopCaller, 'test.lua-pages');
       expect(routes.stack, PluginBuiltinPage.values.take(3));
       mounted = null;
       expect(await granted.invoke('push', {'page': 'settings'}), {
@@ -177,6 +197,48 @@ end}
       });
     },
   );
+
+  test('Wasm navigation uses the manifest owner and permission', () async {
+    for (final allowed in [false, true]) {
+      final routes = _Navigation();
+      final bridge = LuaPluginHostBridge(
+        manifest: _manifest(wasm: true, navigation: allowed),
+        resources: const {},
+        dataDirectory: '',
+        pageNavigation: () => routes,
+      );
+      addTearDown(bridge.shutdown);
+      Future<Map> call(String op, Map args) async =>
+          jsonDecode(
+                utf8.decode(
+                  await bridge.call(op, utf8.encode(jsonEncode(args))),
+                ),
+              )
+              as Map;
+      final push = await call('page_push', {
+        'id': 'custom',
+        'pluginId': 'other',
+      });
+      final builtin = await call('page_push', {'id': 'plugins'});
+      final pop = await call('page_pop', {'pluginId': 'other'});
+      if (allowed) {
+        for (final result in [push, builtin, pop]) {
+          expect(result, {'ok': true, 'value': true});
+        }
+        expect(routes.owned, [
+          const PluginPageAddress('test.lua-pages', 'custom'),
+        ]);
+        expect(routes.lastPopCaller, 'test.lua-pages');
+        expect(routes.calls, ['plugins', 'pop']);
+      } else {
+        for (final result in [push, builtin, pop]) {
+          expect(result['ok'], false);
+        }
+        expect(routes.owned, isEmpty);
+        expect(routes.calls, isEmpty);
+      }
+    }
+  });
 
   test(
     'DeveloperConsole runs expressions, imports every host binding and keeps its session',

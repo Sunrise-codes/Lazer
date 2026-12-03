@@ -12,6 +12,7 @@ import 'package:lazer_nextgen/plugins/plugin_manager.dart';
 import 'package:lazer_nextgen/plugins/plugin_manifest.dart';
 import 'package:lazer_nextgen/plugins/plugin_package.dart';
 
+import 'support/wasm_code_size_tests.dart';
 import 'support/wasm_module.dart';
 
 const _id = 'example.wasm.catalog';
@@ -75,6 +76,13 @@ void main() {
     manager.dispose();
     await manager.shutdownSettled;
     await temp.delete(recursive: true);
+  });
+
+  test('ZIP installs and restores 2 MiB of code per Wasm module', () async {
+    await checkWasmCodeSizeInstallation(manager, () async {
+      await restart();
+      return manager;
+    });
   });
 
   test('ZIP import becomes available while another page is still waiting', () async {

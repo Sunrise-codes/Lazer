@@ -13,8 +13,10 @@ Uint8List wasmModule({
   int? outputLength,
   int minPages = 1,
   int? maxPages = 2,
+  int? codeBytes,
   bool wrongAllocType = false,
   bool hostImport = false,
+  ({String operation, Map<String, Object?> args})? hostCall,
   bool loop = false,
 }) {
   List<int> section(int id, List<int> bytes) => [
@@ -28,19 +30,32 @@ Uint8List wasmModule({
     kind,
     index,
   ];
-  List<int> body(List<int> opcodes) => [
-    ..._u(opcodes.length + 2),
-    0,
-    ...opcodes,
-    0x0b,
-  ];
+  var bodyBytes = 0;
+  List<int> body(List<int> opcodes, {bool last = false}) {
+    final size = opcodes.length + 2;
+    bodyBytes += size;
+    final padding = last && codeBytes != null ? codeBytes - bodyBytes : 0;
+    if (padding < 0) throw ArgumentError.value(codeBytes, 'codeBytes');
+    return [
+      ..._u(size + padding),
+      0,
+      ...opcodes,
+      if (padding > 0) ..._returnPadding(padding),
+      0x0b,
+    ];
+  }
   List<int> constant(int n) => [0x41, ..._i(n)];
   final grow = [
     ...constant(1),
     0x40,
     0,
   ]; // memory.grow(1) returns previous pages.
-  final first = hostImport ? 1 : 0;
+  final operation = utf8.encode(hostCall?.operation ?? '');
+  final arguments = utf8.encode(jsonEncode(hostCall?.args));
+  final data = hostCall == null ? output : [...operation, ...arguments];
+  const dataPointer = 16;
+  const replyPointer = 4096;
+  final first = hostImport || hostCall != null ? 1 : 0;
   return Uint8List.fromList([
     0,
     97,
@@ -51,13 +66,16 @@ Uint8List wasmModule({
     0,
     0,
     ...section(1, [
-      3,
+      hostCall == null ? 3 : 4,
       0x60, 1, 0x7f, 1, 0x7f, // (i32) -> i32
       0x60, 2, 0x7f, 0x7f, 1, 0x7f, // (i32, i32) -> i32
       0x60, 0, 1, 0x7f, // () -> i32
+      if (hostCall != null) ...[0x60, 6, ...List.filled(6, 0x7f), 1, 0x7f],
     ]),
     if (hostImport)
-      ...section(2, [1, ...name('fixture'), ...name('clock'), 0, 2]),
+      ...section(2, [1, ...name('fixture'), ...name('clock'), 0, 2])
+    else if (hostCall != null)
+      ...section(2, [1, ...name('lazer'), ...name('host_call'), 0, 3]),
     ...section(3, [3, wrongAllocType ? 1 : 0, 1, 2]),
     ...section(5, [
       1,
@@ -88,7 +106,13 @@ Uint8List wasmModule({
       ...body([
         if (loop) ...[0x03, 0x40, 0x0c, 0, 0x0b], // loop { br 0 }
         0x20, 1, 0x24, 0, // global[0] = input byte length
-        if (growth == WasmGrowth.resultLength)
+        if (hostCall != null) ...[
+          ...constant(dataPointer), ...constant(operation.length),
+          ...constant(dataPointer + operation.length), ...constant(arguments.length),
+          ...constant(replyPointer), ...constant(4096),
+          0x10, 0, 0x24, 0,
+          ...constant(replyPointer),
+        ] else if (growth == WasmGrowth.resultLength)
           ...constant(65536)
         else if (outputPointer != null || output != null)
           ...constant(outputPointer ?? 16)
@@ -112,18 +136,33 @@ Uint8List wasmModule({
             : outputLength != null || output != null
             ? constant(outputLength ?? output!.length)
             : [0x23, 0],
+        last: true,
       ),
     ]),
-    if (output != null)
+    if (data != null)
       ...section(11, [
         1,
         0,
-        ...constant(16),
+        ...constant(dataPointer),
         0x0b,
-        ..._u(output.length),
-        ...output,
+        ..._u(data.length),
+        ...data,
       ]),
   ]);
+}
+
+Uint8List _returnPadding(int length) {
+  final bytes = Uint8List(length)..[0] = 0x0f;
+  const targets = 4096;
+  final table = [0x41, 0, 0x41, 0, 0x0e, ..._u(targets)];
+  final tableSize = table.length + targets + 1;
+  var offset = 1;
+  while (offset + tableSize <= length) {
+    bytes.setAll(offset, table);
+    offset += tableSize;
+  }
+  bytes.fillRange(offset, length, 0x01);
+  return bytes;
 }
 
 List<int> _u(int value) {

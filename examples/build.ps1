@@ -19,7 +19,7 @@ $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $output = Join-Path $root $OutputDirectory
 New-Item -ItemType Directory -Force -Path $output | Out-Null
 
-$projects = @("gateway-mock", "theme-plugin")
+$projects = @("gateway-mock", "theme-plugin", "frontend")
 foreach ($project in $projects) {
   $source = Join-Path $root $project
   $manifestPath = Join-Path $source "manifest.json"

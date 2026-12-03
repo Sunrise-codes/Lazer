@@ -3,7 +3,7 @@
 // The owner validates the binary ABI/declared limits before transferring its
 // private copy. Compilation, instantiation (including start), and every guest
 // function run here so Worker.terminate() also interrupts a busy guest.
-const maxModuleBytes = 2 * 1024 * 1024;
+const maxModuleBytes = (2048 + 1536) * 1024;
 const maxMemoryBytes = 256 * 65536;
 const maxMessageBytes = 256 * 1024;
 const utf8 = new TextDecoder('utf-8', { fatal: true });

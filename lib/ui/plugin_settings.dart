@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../animation/apple_modal.dart';
 import '../l10n/app_localizations.dart';
 import '../plugins/plugin_extensions.dart';
+import '../plugins/plugin_page_navigation.dart';
 import '../state/app_state.dart';
 import '../theme/apple_design.dart';
 import '../widgets/settings_choice.dart';
@@ -16,6 +17,7 @@ import '../widgets/settings_detail.dart';
 import '../widgets/text_input_dialog.dart';
 import 'settings_search.dart';
 import 'plugin_canvas_page.dart';
+import 'plugin_page_body_view.dart';
 import 'plugin_page_media.dart';
 import '../plugins/wasm_plugin_runtime.dart';
 import '../plugins/plugin_host_bridge.dart';
@@ -167,25 +169,28 @@ class _LuaPluginPageTile extends StatelessWidget {
         ? context.tr(page.pluginName)
         : '${context.tr(page.pluginName)} · ${context.tr(page.subtitle)}',
     trailing: const Icon(Icons.chevron_right_rounded),
-    onTap: () => _openPluginPage(context, state, page, fromSettings: true),
+    onTap: () => _openPluginPage(context, state, page),
   );
 }
 
 void _openPluginPage(
   BuildContext context,
   AppState state,
-  LuaPluginPage page, {
-  bool fromSettings = false,
-}) {
-  Widget buildPage(BuildContext context) =>
-      LuaPluginPageView(state: state, pluginId: page.pluginId, pageId: page.id);
-  if (fromSettings && !page.canvas) {
-    SettingsDetailHost.open(context, page: buildPage, view: buildPage);
-  } else {
-    Navigator.of(context, rootNavigator: true).push<void>(
-      MaterialPageRoute(builder: buildPage, fullscreenDialog: page.canvas),
-    );
+  LuaPluginPage page,
+) {
+  final address = PluginPageAddress(page.pluginId, page.id);
+  final navigation = state.pluginManager.pageNavigation;
+  if (navigation != null) {
+    navigation.pushOwned(address);
+    return;
   }
+  Navigator.of(context, rootNavigator: true).push<void>(
+    MaterialPageRoute(
+      settings: RouteSettings(name: address.routeName, arguments: address),
+      builder: (_) => LuaPluginPageView(state: state, pluginId: address.pluginId, pageId: address.pageId),
+      fullscreenDialog: page.canvas,
+    ),
+  );
 }
 
 /// One active contribution opens directly. Multiple pages share a menu so the
@@ -276,6 +281,16 @@ class LuaPluginPageView extends StatelessWidget {
         }
       }
       final layout = page.layout;
+      final surface = _pageSurface(page);
+      if (page.fullPage) {
+        return Scaffold(
+          body: SafeArea(
+            child: page.body == null
+                ? ListView(padding: EdgeInsets.zero, children: [surface])
+                : SizedBox.expand(child: surface),
+          ),
+        );
+      }
       return SettingsDetailScaffold(
         title: context.tr(page.title),
         child: LayoutBuilder(
@@ -293,7 +308,7 @@ class LuaPluginPageView extends StatelessWidget {
                   subtitle: page.subtitle,
                   padding: const EdgeInsets.fromLTRB(0, 4, 0, 18),
                 ),
-              _frame(page, layout, constraints.maxWidth - layout.inset * 2),
+              _frame(surface, layout, constraints.maxWidth - layout.inset * 2),
             ],
           ),
         ),
@@ -302,13 +317,10 @@ class LuaPluginPageView extends StatelessWidget {
   );
 
   /// Wraps the element surface in the page's width and alignment rules.
-  Widget _frame(LuaPluginPage page, LuaPluginPageLayout layout, double room) {
+  Widget _frame(Widget contents, LuaPluginPageLayout layout, double room) {
     final surface = layout.card
-        ? AppleGroupedCard(
-            margin: EdgeInsets.zero,
-            child: _surface(page, layout),
-          )
-        : _surface(page, layout);
+        ? AppleGroupedCard(margin: EdgeInsets.zero, child: contents)
+        : contents;
     if (layout.maxWidth <= 0 || layout.maxWidth >= room) return surface;
     return Align(
       alignment: switch (layout.align) {
@@ -321,6 +333,24 @@ class LuaPluginPageView extends StatelessWidget {
         constraints: BoxConstraints(maxWidth: layout.maxWidth),
         child: surface,
       ),
+    );
+  }
+
+  Widget _pageSurface(LuaPluginPage page) {
+    final body = page.body;
+    if (body == null) return _surface(page, page.layout);
+    final elements = {
+      for (final element in page.elements)
+        if (element.id != null) element.id!: element,
+    };
+    return PluginPageBodyView(
+      node: body,
+      buildElement: (id) {
+        final element = elements[id];
+        return element == null
+            ? const SizedBox.shrink()
+            : _LuaPluginPageElementView(state: state, element: element);
+      },
     );
   }
 

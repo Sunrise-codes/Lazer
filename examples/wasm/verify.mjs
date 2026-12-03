@@ -6,7 +6,37 @@ const bytes = readFileSync(new URL('./catalog/main.wasm', import.meta.url));
 const manifest = JSON.parse(readFileSync(new URL('./catalog/manifest.json', import.meta.url)));
 const maxPayload = 256 * 1024;
 const module = new WebAssembly.Module(bytes);
-assert(bytes.length <= 2 * 1024 * 1024);
+const maxCodeBytes = 2 * 1024 * 1024;
+const maxLargeModuleOverhead = 1536 * 1024;
+assert(bytes.length <= maxCodeBytes + maxLargeModuleOverhead);
+if (bytes.length > 2 * 1024 * 1024) {
+  let offset = 8;
+  function readU32() {
+    let value = 0;
+    for (let shift = 0; ; shift += 7) {
+      const byte = bytes[offset++];
+      value += (byte & 127) * 2 ** shift;
+      if (byte < 128) return value;
+    }
+  }
+  let codeBytes = 0;
+  while (offset < bytes.length) {
+    const id = bytes[offset++];
+    const length = readU32();
+    const end = offset + length;
+    if (id === 10) {
+      const count = readU32();
+      for (let index = 0; index < count; index++) {
+        const body = readU32();
+        codeBytes += body;
+        offset += body;
+      }
+    }
+    offset = end;
+  }
+  assert(codeBytes <= maxCodeBytes, 'code exceeds 2 MiB');
+  assert(bytes.length - codeBytes <= maxLargeModuleOverhead, 'non-code bytes exceed 1.5 MiB');
+}
 assert.deepEqual(WebAssembly.Module.imports(module), []);
 assert.deepEqual(WebAssembly.Module.exports(module).map(e => e.name).sort(),
   ['lazer_alloc', 'lazer_call', 'lazer_result_len', 'memory']);

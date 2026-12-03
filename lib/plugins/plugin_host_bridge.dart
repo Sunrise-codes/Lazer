@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'plugin_endpoint.dart';
 import 'lua_plugin_runtime.dart';
 import 'plugin_manifest.dart';
+import 'plugin_page_navigation.dart';
 
 /// Host side of a Wasm plugin's `lazer.host_call` import.
 ///
@@ -42,6 +43,7 @@ final class LuaPluginHostBridge implements PluginHostBridge {
     Future<Object?> Function(Map<String, dynamic> spec)? onPlayerMenuItemAdded,
     Future<Object?> Function(Map<String, dynamic> spec)? onPageAdded,
     Future<Object?> Function(Map<String, dynamic> spec)? onPageEdited,
+    PluginPageNavigation? Function()? pageNavigation,
     Future<Object?> Function(Map<String, dynamic> spec)? onPlayerControl,
     Future<Object?> Function(Map<String, dynamic> spec)? onColors,
     void Function(Map<String, dynamic> record)? onLog,
@@ -66,6 +68,7 @@ final class LuaPluginHostBridge implements PluginHostBridge {
          onPlayerMenuItemAdded: onPlayerMenuItemAdded,
          onPageAdded: onPageAdded,
          onPageEdited: onPageEdited,
+         pageNavigation: pageNavigation,
          onPlayerControl: onPlayerControl,
          onColors: onColors,
          onLog: onLog,
@@ -76,6 +79,8 @@ final class LuaPluginHostBridge implements PluginHostBridge {
 return { call = function(operation, args)
   -- Lua exposes pages as a callable namespace. Keep the v1 list operation.
   if operation == "pages" then return host.pages() end
+  if operation == "page_push" then return host.pages.page_push(args.id) end
+  if operation == "page_pop" then return host.pages.page_pop() end
   local handler = host[operation]
   if type(handler) ~= "function" then
     error("unknown host function: " .. tostring(operation), 0)
