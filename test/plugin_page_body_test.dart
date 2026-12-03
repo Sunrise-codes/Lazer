@@ -52,6 +52,7 @@ class _LiveManager extends PluginManager {
 }
 
 Widget _view(AppState state) => MaterialApp(
+  showSemanticsDebugger: false,
   theme: buildAppleTheme(),
   home: LuaPluginPageView(state: state, pluginId: _pluginId, pageId: _pageId),
 );

@@ -120,6 +120,7 @@ void main() {
     visibleRoot = home;
     await tester.pumpWidget(
       MaterialApp(
+        showSemanticsDebugger: false,
         navigatorKey: navigator,
         navigatorObservers: [routes],
         theme: buildAppleTheme(),

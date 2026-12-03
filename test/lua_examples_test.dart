@@ -113,6 +113,7 @@ void main() {
       plugins.pageNavigation = routes;
       await tester.pumpWidget(
         MaterialApp(
+          showSemanticsDebugger: false,
           theme: buildAppleTheme(),
           navigatorObservers: [routes],
           home: PluginStartupHome(

@@ -104,6 +104,7 @@ void main() {
     addTearDown(state.dispose);
     await tester.pumpWidget(
       MaterialApp(
+        showSemanticsDebugger: false,
         theme: buildAppleTheme(brightness: Brightness.dark),
         home: AppShell(state: state),
       ),
