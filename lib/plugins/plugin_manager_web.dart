@@ -672,7 +672,7 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
     'manifest': plugin.manifest.toJson(),
     'sources': package.sources,
     'resources': package.resources,
-    if (wasmBundle != null) 'wasmBundle': wasmBundle,
+    'wasmBundle': ?wasmBundle,
     if (wasmBundle == null && plugin.manifest.supportsCanvas)
       'viewModuleBase64': base64Encode(package.files[wasmPageModuleName]!),
     if (wasmBundle == null && plugin.manifest.runtime == PluginRuntimeKind.wasm)

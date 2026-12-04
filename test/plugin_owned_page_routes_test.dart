@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -89,8 +88,9 @@ void main() {
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
-    if (!kIsWeb)
+    if (!kIsWeb) {
       directory = await Directory.systemTemp.createTemp('lazer-page-routes-');
+    }
     manager = PluginManager(
       rootDirectory: directory == null
           ? null
