@@ -119,7 +119,8 @@ class PluginCanvasScene extends StatelessWidget {
 
   PluginSpritePainter? _sprites(List v) {
     final sampled = PluginCanvasPixels.usesSpriteSamples(v);
-    final directMsaa = v.length == 6 && v[5] == 'msaa4' ||
+    final directMsaa =
+        v.length == 6 && v[5] == 'msaa4' ||
         v.length == 7 && v[5] == 'msaa4' && v[6] == 'tl-br';
     if (v.length != 4 &&
         v.length != 5 &&
@@ -130,13 +131,15 @@ class PluginCanvasScene extends StatelessWidget {
     }
     final textureName = v[1] is String ? v[1] as String : null;
     final rawFormat = v.length >= 5 ? v[4] : null;
-    final resolved = textureName == null || rawFormat is! int && rawFormat is! List
+    final resolved =
+        textureName == null || rawFormat is! int && rawFormat is! List
         ? null
         : spriteTextures[PluginCanvasTextures.spriteKey(
             textureName,
             rawFormat,
           )];
-    final image = resolved ?? (textureName == null ? null : textures[textureName]);
+    final image =
+        resolved ?? (textureName == null ? null : textures[textureName]);
     if (image == null || v[3] is! List) return null;
     final format = resolved == null ? rawFormat : null;
     PluginSpriteTileLayout? tiles;

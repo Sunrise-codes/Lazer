@@ -25,8 +25,7 @@ abstract final class PluginCanvasPixels {
   static ui.FragmentProgram? get sampleRing => _programs['sampleRing'];
 
   static bool usesSpriteSamples(List layer) {
-    if ((layer.length != 6 &&
-            !(layer.length == 7 && layer[6] == 'tl-br')) ||
+    if ((layer.length != 6 && !(layer.length == 7 && layer[6] == 'tl-br')) ||
         layer[0] != 'sprites' ||
         layer[5] != 'msaa4') {
       return false;

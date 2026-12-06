@@ -14,9 +14,14 @@ part 'plugin_canvas_geometry.dart';
 /// One native-resolution texture per package file, including shared aliases.
 class PluginCanvasTextures {
   final images = <String, ui.Image>{};
+  final spriteTextures = <String, ui.Image>{};
   final _inline = <String>{};
+  final _spriteRequests = <String>{};
   int _epoch = 0;
   static const _png = 'data:image/png;base64,';
+
+  static String spriteKey(String name, Object format) =>
+      '$name|${jsonEncode(format)}';
 
   /// Decode a page's generated glyph masks before publishing its next frame.
   Future<void> prepareGlyphs(Object? layers) async {
@@ -72,10 +77,187 @@ class PluginCanvasTextures {
           }
         });
       }
+      if (PluginCanvasPixels.useGpuFastPath) {
+        await _prepareSpriteTextures(layers, epoch);
+      }
     } finally {
       for (final image in fresh.values) {
         image.dispose();
       }
+    }
+  }
+
+  Iterable<List> _spriteLayers(Object? layers) sync* {
+    if (layers is! List) return;
+    for (final layer in layers.take(512).whereType<List>()) {
+      if (layer.isEmpty) continue;
+      if (layer[0] == 'gpuBatch' && layer.length == 3 && layer[2] is List) {
+        yield* _spriteLayers(layer[2]);
+      } else if (layer[0] == 'sprites') {
+        yield layer;
+      }
+    }
+  }
+
+  Future<void> _prepareSpriteTextures(Object? layers, int epoch) async {
+    final pending = <(String, ui.Image, Object)>[];
+    for (final layer in _spriteLayers(layers)) {
+      if (layer.length < 5 ||
+          layer[1] is! String ||
+          layer[4] is! int && layer[4] is! List) {
+        continue;
+      }
+      final name = layer[1] as String;
+      final format = layer[4];
+      final key = spriteKey(name, format);
+      if (spriteTextures.containsKey(key) || !_spriteRequests.add(key)) {
+        continue;
+      }
+      final source = images[name];
+      if (source == null) continue;
+      final resolved = await _resolveSpriteTexture(source, format);
+      if (epoch != _epoch) {
+        resolved?.dispose();
+        return;
+      }
+      if (resolved != null) pending.add((key, resolved, format));
+    }
+    for (final (key, image, _) in pending) {
+      spriteTextures[key] = image;
+    }
+  }
+
+  Future<ui.Image?> _resolveSpriteTexture(
+    ui.Image source,
+    Object format,
+  ) async {
+    final width = source.width;
+    final height = switch (format) {
+      int value when value > 0 && value + (value + 2) ~/ 3 == source.height =>
+        value,
+      List value
+          when value.length == 3 &&
+              value.every((item) => item is int && item > 0) =>
+        value[1] as int,
+      _ => 0,
+    };
+    final logicalWidth = switch (format) {
+      List value when value.length == 3 => value[0] as int,
+      _ => width,
+    };
+    if (logicalWidth <= 0 ||
+        height <= 0 ||
+        logicalWidth * height > 4 * 1024 * 1024) {
+      return null;
+    }
+    final pixels = await source.toByteData(format: ui.ImageByteFormat.rawRgba);
+    if (pixels == null) return null;
+    final input = pixels.buffer.asUint8List(
+      pixels.offsetInBytes,
+      pixels.lengthInBytes,
+    );
+    final output = Uint8List(logicalWidth * height * 4);
+    final formatList = format is List ? format : null;
+    final edge = formatList == null ? 0 : formatList[2] as int;
+    final tileColumns = formatList == null
+        ? 0
+        : (logicalWidth + edge - 1) ~/ edge;
+    final tileRows = formatList == null ? 0 : (height + edge - 1) ~/ edge;
+    final tileCount = tileColumns * tileRows;
+    final indexRows = formatList == null ? 0 : (tileCount + width - 1) ~/ width;
+    final blockRows = formatList == null ? 0 : edge + 1;
+    final blockStride = formatList == null
+        ? 0
+        : blockRows + (blockRows + 2) ~/ 3;
+    final blockColumns = formatList == null ? 0 : width ~/ blockRows;
+
+    int byteAt(int x, int y, int channel) =>
+        input[(y * width + x) * 4 + channel];
+    int coverageAt(int x, int y) {
+      if (formatList == null) {
+        final coverageY = height + y ~/ 3;
+        return byteAt(x, coverageY, y % 3);
+      }
+      final tileX = x ~/ edge;
+      final tileY = y ~/ edge;
+      final entry = tileY * tileColumns + tileX;
+      final indexX = entry % width;
+      final indexY = entry ~/ width;
+      final block = byteAt(indexX, indexY, 0) * 256 + byteAt(indexX, indexY, 1);
+      final originX = (block % blockColumns) * blockRows;
+      final originY = indexRows + (block ~/ blockColumns) * blockStride;
+      final localY = y % edge;
+      return byteAt(
+        originX + x % edge,
+        originY + blockRows + localY ~/ 3,
+        localY % 3,
+      );
+    }
+
+    for (var y = 0; y < height; y++) {
+      for (var x = 0; x < logicalWidth; x++) {
+        final sourceX = formatList == null ? x : x % edge;
+        final sourceY = formatList == null ? y : y % edge;
+        final sourceOriginX = formatList == null
+            ? 0
+            : (() {
+                final tileX = x ~/ edge;
+                final tileY = y ~/ edge;
+                final entry = tileY * tileColumns + tileX;
+                final indexX = entry % width;
+                final indexY = entry ~/ width;
+                final block =
+                    byteAt(indexX, indexY, 0) * 256 + byteAt(indexX, indexY, 1);
+                return (block % blockColumns) * blockRows;
+              })();
+        final sourceOriginY = formatList == null
+            ? 0
+            : (() {
+                final tileX = x ~/ edge;
+                final tileY = y ~/ edge;
+                final entry = tileY * tileColumns + tileX;
+                final indexX = entry % width;
+                final indexY = entry ~/ width;
+                final block =
+                    byteAt(indexX, indexY, 0) * 256 + byteAt(indexX, indexY, 1);
+                return indexRows + (block ~/ blockColumns) * blockStride;
+              })();
+        final red = byteAt(sourceOriginX + sourceX, sourceOriginY + sourceY, 0);
+        final green = byteAt(
+          sourceOriginX + sourceX,
+          sourceOriginY + sourceY,
+          1,
+        );
+        final blue = byteAt(
+          sourceOriginX + sourceX,
+          sourceOriginY + sourceY,
+          2,
+        );
+        final alpha = coverageAt(x, y);
+        final offset = (y * logicalWidth + x) * 4;
+        output[offset] = red * alpha ~/ 255;
+        output[offset + 1] = green * alpha ~/ 255;
+        output[offset + 2] = blue * alpha ~/ 255;
+        output[offset + 3] = alpha;
+      }
+    }
+    final buffer = await ui.ImmutableBuffer.fromUint8List(output);
+    final descriptor = ui.ImageDescriptor.raw(
+      buffer,
+      width: logicalWidth,
+      height: height,
+      pixelFormat: ui.PixelFormat.rgba8888,
+    );
+    try {
+      final codec = await descriptor.instantiateCodec();
+      try {
+        return (await codec.getNextFrame()).image;
+      } finally {
+        codec.dispose();
+      }
+    } finally {
+      descriptor.dispose();
+      buffer.dispose();
     }
   }
 
@@ -104,6 +286,11 @@ class PluginCanvasTextures {
   void dispose() {
     _epoch++;
     _inline.clear();
+    _spriteRequests.clear();
+    for (final image in spriteTextures.values) {
+      image.dispose();
+    }
+    spriteTextures.clear();
     for (final image in images.values.toSet()) {
       image.dispose();
     }
