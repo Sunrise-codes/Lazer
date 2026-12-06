@@ -110,11 +110,12 @@ class PluginCanvasTextures {
       final name = layer[1] as String;
       final format = layer[4];
       final key = spriteKey(name, format);
-      if (spriteTextures.containsKey(key) || !_spriteRequests.add(key)) {
+      if (spriteTextures.containsKey(key)) {
         continue;
       }
       final source = images[name];
       if (source == null) continue;
+      if (!_spriteRequests.add(key)) continue;
       final resolved = await _resolveSpriteTexture(source, format);
       if (epoch != _epoch) {
         resolved?.dispose();

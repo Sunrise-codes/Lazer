@@ -143,7 +143,7 @@ class PluginCanvasScene extends StatelessWidget {
     if (image == null || v[3] is! List) return null;
     final format = resolved == null ? rawFormat : null;
     PluginSpriteTileLayout? tiles;
-    if (v.length >= 5) {
+    if (v.length >= 5 && resolved == null) {
       if (PluginCanvasPixels.spritePlanes == null) return null;
       if (format is int) {
         if (format <= 0 || format + (format + 2) ~/ 3 != image.height) {

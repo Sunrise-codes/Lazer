@@ -47,6 +47,12 @@ class LyricSpring {
   }
 
   void setParameters(LyricSpringParams params) {
+    if (_params.mass == params.mass &&
+        _params.damping == params.damping &&
+        _params.stiffness == params.stiffness &&
+        _params.soft == params.soft) {
+      return;
+    }
     _queued = null;
     _params = params;
     _resetSolver();

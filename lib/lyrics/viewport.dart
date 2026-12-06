@@ -77,6 +77,7 @@ class _LyricViewportState extends State<LyricViewport>
   Duration? _timelineDuration;
   List<double> _baseHeights = [];
   List<bool> _heightMeasured = const <bool>[];
+  List<bool> _interludeLines = const <bool>[];
   List<double> _interludePresence = [];
   List<Duration?> _retainedInterludePositions = [];
   bool _hasWordTimings = false;
@@ -453,10 +454,10 @@ class _LyricViewportState extends State<LyricViewport>
   bool get _activeInterlude =>
       _active >= 0 &&
       _active < _lines.length &&
-      _lines[_active].text.trim().isEmpty &&
+      _interludeLines[_active] &&
       _paintPosition < (_lines[_active].end ?? Duration.zero);
 
-  double _presence(int index) => _lines[index].text.trim().isEmpty
+  double _presence(int index) => _interludeLines[index]
       ? Curves.fastOutSlowIn.transform(_interludePresence[index])
       : 1;
 
@@ -484,7 +485,7 @@ class _LyricViewportState extends State<LyricViewport>
       final height = _baseHeights[i];
       _heights[i] = height * _presence(i);
       sum += _heights[i];
-      if (_lines[i].text.trim().isNotEmpty) {
+      if (!_interludeLines[i]) {
         ordinaryHeight += height;
         ordinaryCount++;
       }
@@ -504,13 +505,16 @@ class _LyricViewportState extends State<LyricViewport>
     // rather than fetching another native snapshot from each painter.
     _paintPosition = widget.state.precisePosition;
     if (widget.state.playing) _followLine(_paintPosition);
+    final bool activeWordMotion = _activeWordMotion;
+    final bool activeInterlude = _activeInterlude;
+    final bool disableAnimations = MediaQuery.disableAnimationsOf(context);
     var interludesMoving = false;
     var presenceChanged = false;
     for (var i = 0; i < _interludePresence.length; i++) {
-      if (_lines[i].text.trim().isNotEmpty) continue;
-      final target = i == _active && _activeInterlude ? 1.0 : 0.0;
+      if (!_interludeLines[i]) continue;
+      final target = i == _active && activeInterlude ? 1.0 : 0.0;
       final old = _interludePresence[i];
-      final next = MediaQuery.disableAnimationsOf(context)
+      final next = disableAnimations
           ? target
           : target > old
           ? math.min(target, old + dt / .36)
@@ -524,7 +528,7 @@ class _LyricViewportState extends State<LyricViewport>
       if (_manual) {
         _setOffset(_offset);
       } else {
-        _targets(stagger: false);
+        _targets(stagger: false, updateScales: false);
       }
     }
     if (_manual && !_dragging && _velocity.abs() > 5 && dt > 0) {
@@ -558,7 +562,7 @@ class _LyricViewportState extends State<LyricViewport>
         (_manual && _velocity.abs() > 5) ||
         (sheetIsLive &&
             widget.state.playing &&
-            (_activeWordMotion || _activeInterlude)) ||
+            (activeWordMotion || activeInterlude)) ||
         (sheetIsLive && interludesMoving);
     var positionsChanged = presenceChanged;
     var emphasisChanged = false;
@@ -567,8 +571,7 @@ class _LyricViewportState extends State<LyricViewport>
       final double scale = _scales[i].value;
       _ys[i].update(dt);
       _scales[i].update(dt);
-      positionsChanged =
-          positionsChanged || y != _ys[i].value || scale != _scales[i].value;
+      positionsChanged = positionsChanged || y != _ys[i].value;
       emphasisChanged = emphasisChanged || scale != _scales[i].value;
       moving = moving || !_ys[i].arrived || !_scales[i].arrived;
     }
@@ -581,7 +584,7 @@ class _LyricViewportState extends State<LyricViewport>
             _active < _scales.length &&
             (!_scales[_active].arrived ||
                 widget.state.playing &&
-                    (_hasWordTimings || _activeInterlude)))) {
+                    (_hasWordTimings || activeInterlude)))) {
       _wordFrames.value++;
     }
     // Word highlights repaint their own boundary. Once positions settle,
@@ -601,14 +604,14 @@ class _LyricViewportState extends State<LyricViewport>
     if (_scales.isNotEmpty) _start();
   }
 
-  void _targets({bool seeking = false, bool stagger = true}) {
+  void _targets({
+    bool seeking = false,
+    bool stagger = true,
+    bool updateScales = true,
+  }) {
     if (_ys.isEmpty || _size.height <= 0 || _manual) return;
     final focus = _active.clamp(0, _lines.length - 1);
     final anchor = _prefix[focus] - _size.height * 0.35 + _heights[focus] / 2;
-    final positions = [
-      for (var i = 0; i < _lines.length; i++)
-        _prefix[i] - anchor + (_heights[i] - _baseHeights[i]) / 2,
-    ];
     // The first and last line have no neighbouring interval, and the upstream
     // policy gives them a soft under-damped spring. On a long sheet every row
     // then kept oscillating at the edges and the 60 fps ticker never settled.
@@ -634,11 +637,33 @@ class _LyricViewportState extends State<LyricViewport>
             stiffnessScale: _theme.lyricSpringStiffnessScale,
             dampingScale: _theme.lyricSpringDampingScale,
           );
+    if (!stagger) {
+      for (var i = 0; i < _ys.length; i++) {
+        final double target =
+            _prefix[i] - anchor + (_heights[i] - _baseHeights[i]) / 2;
+        final bool nearViewport =
+            target + _heights[i] >= -_size.height * 0.5 &&
+            target <= _size.height * 1.5;
+        if (nearViewport) {
+          _ys[i].setParameters(params);
+          _ys[i].setTarget(target);
+        } else {
+          _ys[i].setPosition(target);
+        }
+      }
+      if (updateScales) _scaleTargets();
+      _start();
+      return;
+    }
+    final positions = [
+      for (var i = 0; i < _lines.length; i++)
+        _prefix[i] - anchor + (_heights[i] - _baseHeights[i]) / 2,
+    ];
     final delays = lyricStaggerDelays(
       positions,
       _heights,
       focus,
-      disabled: seeking || !stagger,
+      disabled: seeking,
       baseDelay: _theme.lyricStaggerDelay,
       decay: _theme.lyricStaggerDecay,
     );
@@ -658,7 +683,7 @@ class _LyricViewportState extends State<LyricViewport>
         _ys[i].setPosition(target);
       }
     }
-    _scaleTargets();
+    if (updateScales) _scaleTargets();
     _start();
   }
 
@@ -738,7 +763,7 @@ class _LyricViewportState extends State<LyricViewport>
       return <int, double>{
         for (var i = 0; i < _lines.length; i++)
           if (indices == null || indices.contains(i))
-            i: _lines[i].text.trim().isEmpty
+            i: _interludeLines[i]
                 ? 72.0
                 : measure(_lines[i].text, originalStyle, originalHeights) +
                       (widget.state.showLyricRomanization &&
@@ -837,6 +862,7 @@ class _LyricViewportState extends State<LyricViewport>
         widget.state.lyrics,
         widget.state.current?.duration ?? Duration.zero,
       );
+      _interludeLines = [for (final line in _lines) line.text.trim().isEmpty];
       _hasWordTimings = _lines.any((line) => line.words.isNotEmpty);
       _interludePresence = Float64List(_lines.length);
       _retainedInterludePositions = [for (final _ in _lines) null];
@@ -1138,20 +1164,16 @@ class _LyricViewportState extends State<LyricViewport>
     // opacity layers and translations entering/leaving the paint subtree.
     container: true,
     excludeSemantics: true,
-    label: _lines[index].text.trim().isEmpty
+    label: _interludeLines[index]
         ? context.tr('间奏')
         : lyricSemanticLabel(
             _lines[index],
             showRomanization: widget.state.showLyricRomanization,
           ),
-    onTap:
-        _lines[index].text.trim().isEmpty ||
-            (!_selection.active && !_seekingEnabled)
+    onTap: _interludeLines[index] || (!_selection.active && !_seekingEnabled)
         ? null
         : () => _activateLine(index),
-    onLongPress: _lines[index].text.trim().isEmpty
-        ? null
-        : () => _selectLyrics(index),
+    onLongPress: _interludeLines[index] ? null : () => _selectLyrics(index),
     selected: _selection.active
         ? _selection.keys.contains(lyricSelectionKey(_lines[index]))
         : null,
@@ -1176,7 +1198,7 @@ class _LyricViewportState extends State<LyricViewport>
 
   Widget _rowBody(int index, double selected) {
     final focused = index == _active;
-    if (_lines[index].text.trim().isEmpty) {
+    if (_interludeLines[index]) {
       return SizedBox(
         width: _textWidth,
         height: _baseHeights[index],
@@ -1317,7 +1339,7 @@ class _LyricViewportState extends State<LyricViewport>
   Widget _positionedRows() {
     final visible = <int>{
       for (var i = 0; i < _lines.length; i++)
-        if ((_lines[i].text.trim().isNotEmpty || _presence(i) > 0) &&
+        if ((!_interludeLines[i] || _presence(i) > 0) &&
             _ys[i].value + _baseHeights[i] >= -80 &&
             _ys[i].value <= _size.height + 80)
           i,
@@ -1359,6 +1381,7 @@ class _LyricViewportState extends State<LyricViewport>
       _scales = const [];
       _baseHeights = const [];
       _heightMeasured = const [];
+      _interludeLines = const [];
       _interludePresence = const [];
       _retainedInterludePositions = const [];
       _heights = const [];

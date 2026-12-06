@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lazer_nextgen/data/catalog.dart';
 import 'package:lazer_nextgen/data/catalog_details.dart';
@@ -181,6 +182,32 @@ void main() {
     expect(indicatorAt(0), isNull);
     expect(indicatorAt(2), isNotNull);
     expect(state.queueReads, 1);
+  });
+
+  testWidgets('current track indicator uses six thin waves', (tester) async {
+    final state = _Playback()..change(1);
+    addTearDown(state.dispose);
+    await tester.pumpWidget(_host(CurrentTrackIndicator(state: state)));
+    await tester.pump();
+
+    final RenderCustomPaint waves = tester.renderObject(
+      find.descendant(
+        of: find.byType(AppleLikeWaves),
+        matching: find.byType(CustomPaint),
+      ),
+    );
+    final canvas = TestRecordingCanvas();
+    waves.paint(TestRecordingPaintingContext(canvas), Offset.zero);
+    final bars = [
+      for (final call in canvas.invocations)
+        if (call.invocation.memberName == #drawRRect)
+          call.invocation.positionalArguments.first as RRect,
+    ];
+
+    expect(bars, hasLength(6));
+    expect(bars.every((bar) => bar.width < 3), isTrue);
+    expect(bars.first.left, greaterThanOrEqualTo(0));
+    expect(bars.last.right, lessThanOrEqualTo(waves.size.width + .001));
   });
 
   for (final (width, album) in [(390.0, false), (1100.0, true)]) {

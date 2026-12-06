@@ -436,6 +436,9 @@ class _CommentRow extends StatelessWidget {
     final Color accent = comment.liked
         ? scheme.primary
         : scheme.onSurfaceVariant;
+    final DateTime? createdAt = comment.time > 0
+        ? DateTime.fromMillisecondsSinceEpoch(comment.time)
+        : null;
     final String? avatar = enlargedArtworkUrl(comment.avatarUrl, sizePx: 96);
     final Widget fallback = ColoredBox(
       color: scheme.surfaceContainerHighest,
@@ -497,13 +500,11 @@ class _CommentRow extends StatelessWidget {
                         fontWeight: FontWeight.w600,
                       ),
                     ),
-                    if (comment.time > 0) ...<Widget>[
+                    if (createdAt != null) ...<Widget>[
                       const SizedBox(height: 2),
                       Text(
                         <String>[
-                          MaterialLocalizations.of(context).formatMediumDate(
-                            DateTime.fromMillisecondsSinceEpoch(comment.time),
-                          ),
+                          _commentDateLabel(context, createdAt),
                           if (comment.location?.isNotEmpty ?? false)
                             comment.location!,
                         ].join(' · '),
@@ -583,6 +584,7 @@ class _CommentRow extends StatelessWidget {
           const SizedBox(height: 10),
           SelectableText(
             comment.content,
+            scrollPhysics: const NeverScrollableScrollPhysics(),
             style: theme.textTheme.bodyMedium?.copyWith(
               height: 1.7,
               color: scheme.onSurface,
@@ -613,6 +615,13 @@ class _CommentRow extends StatelessWidget {
       ),
     );
   }
+}
+
+String _commentDateLabel(BuildContext context, DateTime date) {
+  final MaterialLocalizations localizations = MaterialLocalizations.of(context);
+  return date.year == DateTime.now().year
+      ? localizations.formatShortMonthDay(date)
+      : localizations.formatShortDate(date);
 }
 
 /// Author and content are user data; keep the full-width colon in the join

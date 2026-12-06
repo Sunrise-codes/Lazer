@@ -21,6 +21,7 @@ class AppleLikeWaves extends StatefulWidget {
     this.height = 26,
     this.color,
     this.reactivity = 1.0,
+    this.barSpacing = 3.0,
   });
 
   final AppState state;
@@ -28,6 +29,7 @@ class AppleLikeWaves extends StatefulWidget {
   final double height;
   final Color? color;
   final double reactivity;
+  final double barSpacing;
 
   /// Sample rate assumed when no engine reports one.
   ///
@@ -314,6 +316,7 @@ class _AppleLikeWavesState extends State<AppleLikeWaves>
               follower: _follower,
               color: ink,
               widthExpansion: _spring.widthExpansion,
+              barSpacing: widget.barSpacing,
             ),
           ),
         ),
@@ -332,18 +335,34 @@ class _AppleLikeWavesPainter extends CustomPainter {
     required this.follower,
     required this.color,
     required this.widthExpansion,
+    required this.barSpacing,
   });
 
   final CapsuleSpringFollower follower;
   final Color color;
   final double widthExpansion;
+  final double barSpacing;
 
   @override
   void paint(Canvas canvas, Size size) {
     final positions = follower.positions;
     if (positions.isEmpty || size.isEmpty) return;
-    const double spacing = 3.0;
-    final double capsuleWidth = math.min(4.0, size.width / positions.length);
+    final double spacing = barSpacing
+        .clamp(
+          0.0,
+          positions.length > 1
+              ? size.width / (positions.length - 1)
+              : size.width,
+        )
+        .toDouble();
+    final double availableWidth = math.max(
+      0.0,
+      size.width - (positions.length - 1) * spacing,
+    );
+    final double capsuleWidth = math.min(
+      4.0,
+      availableWidth / positions.length,
+    );
     final double totalWidth =
         positions.length * capsuleWidth +
         math.max(0, positions.length - 1) * spacing;
@@ -376,5 +395,6 @@ class _AppleLikeWavesPainter extends CustomPainter {
   bool shouldRepaint(covariant _AppleLikeWavesPainter oldDelegate) =>
       oldDelegate.follower != follower ||
       oldDelegate.color != color ||
-      oldDelegate.widthExpansion != widthExpansion;
+      oldDelegate.widthExpansion != widthExpansion ||
+      oldDelegate.barSpacing != barSpacing;
 }

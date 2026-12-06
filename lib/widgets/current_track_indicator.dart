@@ -62,7 +62,8 @@ class CurrentTrackIndicator extends StatelessWidget {
       child: AppleLikeWaves(
         state: state,
         height: 16,
-        bandCount: 3,
+        bandCount: 6,
+        barSpacing: 1.5,
         color: AppleSemanticColors.of(context).accent,
       ),
     ),
