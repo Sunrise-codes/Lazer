@@ -72,6 +72,10 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
   int get skinRevision => 0;
   Future<Uint8List> readPageModule(InstalledPlugin plugin) async =>
       throw UnsupportedError('Plugin page unavailable');
+  Future<Map<String, Uint8List>> readPageFonts(InstalledPlugin plugin) async =>
+      throw UnsupportedError('Plugin page unavailable');
+  Future<Map<String, Uint8List>> readPageTextures(InstalledPlugin plugin) async =>
+      throw UnsupportedError('Plugin page unavailable');
   Future<WasmConsoleSession> openConsole(InstalledPlugin plugin, String language) async =>
       throw UnsupportedError('Wasm console unavailable');
   bool busy = false;
@@ -117,6 +121,7 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
   Future<bool> Function(InstalledPlugin plugin, String permission)?
   onPermissionRequest;
   Future<void> restore() async {}
+  Future<void> restoreStartupPlugins() => restore();
   Future<InstalledPlugin> importZip(
     Uint8List bytes, {
     String? expectedId,

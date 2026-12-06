@@ -558,7 +558,10 @@ class _LazerAppState extends State<LazerApp> with BuildSafeState<LazerApp> {
 
   Future<void> _loadLegacySkin() async {
     try {
-      await _state.pluginManager.restore();
+      await _state.pluginManager.restoreStartupPlugins();
+      if (mounted && _legacySkinDeadline != null && _state.startupSkinNeedsRuntime) {
+        await _state.pluginManager.restore();
+      }
     } catch (error) {
       AppLog.shared.record(
         'startup: could not restore the selected skin: $error',

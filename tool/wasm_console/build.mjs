@@ -7,6 +7,10 @@ const root = new URL('./', import.meta.url);
 const read = path => readFile(new URL(path, root), 'utf8');
 const dist = new URL('../../assets/wasm_console/', root);
 const kernel = await readFile(new URL('./node_modules/unkernel/dist/unkernel.wasm', root));
+const worker = await build({
+  entryPoints: [fileURLToPath(new URL('disk-worker.js', root))],
+  bundle: true, write: false, format: 'esm', minify: true, legalComments: 'none',
+});
 const js = await build({
   entryPoints: [fileURLToPath(new URL('terminal.js', root))],
   bundle: true, write: false, format: 'esm', minify: true, legalComments: 'none',
@@ -18,6 +22,7 @@ const html = (await read('terminal.html'))
   .replace('/* CONSOLE_JS */', () => js.outputFiles[0].text.replace(/<\/script/gi, '<\\/script'));
 await mkdir(dist, { recursive: true });
 await writeFile(new URL('index.html', dist), html);
+await writeFile(new URL('disk-worker.js', dist), worker.outputFiles[0].text);
 await writeFile(new URL('licenses.txt', dist), (await Promise.all([
   'unkernel/LICENSE-MIT', 'unkernel/THIRD-PARTY.md', '@xterm/xterm/LICENSE', '@xterm/addon-fit/LICENSE',
 ].map(name => read('node_modules/' + name)))).join('\n\n'));

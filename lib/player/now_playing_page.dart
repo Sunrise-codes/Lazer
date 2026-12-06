@@ -375,6 +375,7 @@ class _NowPlayingPageState extends State<NowPlayingPage>
   void initState() {
     super.initState();
     _controlsVisibility.addListener(_syncMobileLyricSeeking);
+    HardwareKeyboard.instance.addHandler(_handleTvKeyActivity);
     WidgetsBinding.instance.addObserver(this);
     widget.state.playerPresentationChanged(true);
     _commentsController = SongCommentsController(
@@ -449,7 +450,7 @@ class _NowPlayingPageState extends State<NowPlayingPage>
     }
     return _foreground &&
         (widget.presentationActive?.value ?? true) &&
-        !TvScope.isActive(context) &&
+        (!TvScope.isActive(context) || widget.state.tvAutoImmersiveEnabled) &&
         _idleAllowsHide &&
         widget.state.playbackError == null &&
         _activeControlPointers.isEmpty &&
@@ -549,12 +550,12 @@ class _NowPlayingPageState extends State<NowPlayingPage>
     _hideTimer?.cancel();
     _hideTimer = null;
     if (!_canAutoHide) return;
-    _hideTimer = Timer(
-      Duration(
-        milliseconds: (widget.state.lyricControlsSeconds * 1000).round(),
-      ),
-      _hideControls,
-    );
+    final Duration timeout = TvScope.isActive(context)
+        ? kTvAutoImmersiveTimeout
+        : Duration(
+            milliseconds: (widget.state.lyricControlsSeconds * 1000).round(),
+          );
+    _hideTimer = Timer(timeout, _hideControls);
   }
 
   void _selectionChanged(String? trackId, bool active) {
@@ -607,6 +608,15 @@ class _NowPlayingPageState extends State<NowPlayingPage>
     _armHide();
   }
 
+  bool _handleTvKeyActivity(KeyEvent event) {
+    if (!TvScope.isActive(context) ||
+        (event is! KeyDownEvent && event is! KeyRepeatEvent)) {
+      return false;
+    }
+    _controlsActivity();
+    return false;
+  }
+
   // Record the starting mode without waking the controls for lyric or drag
   // gestures. Only a completed background tap changes the presentation.
   void _onTouchDown() {
@@ -640,6 +650,7 @@ class _NowPlayingPageState extends State<NowPlayingPage>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    HardwareKeyboard.instance.removeHandler(_handleTvKeyActivity);
     _lyricsGate?.cancel();
     _lyricsGate = null;
     widget.entranceSettled?.removeListener(_lyricsWhenSettled);

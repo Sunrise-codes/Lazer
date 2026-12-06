@@ -1430,6 +1430,17 @@ class _SettingsOverview extends StatelessWidget {
                     ),
                   ),
                 ),
+              if (state.deviceIsTelevision ||
+                  state.surface == AppSurface.tv ||
+                  largeScreenModeOf(context))
+                _AppSwitchRow(
+                  key: const ValueKey('tv-auto-immersive'),
+                  label: '电视端自动沉浸',
+                  subtitle: '播放页长时间没有操作后自动收起控件，按遥控器即可唤醒',
+                  value: state.tvAutoImmersiveEnabled,
+                  onChanged: (bool value) =>
+                      unawaited(state.setTvAutoImmersiveEnabled(value)),
+                ),
               _AppSwitchRow(
                 label: '震动反馈',
                 subtitle: '点击可操作的元素和拖动进度条、数值条时反馈',
@@ -1572,6 +1583,21 @@ class _SettingsOverview extends StatelessWidget {
                 onChanged: (double value) =>
                     unawaited(state.setLyricLineSpacing(value)),
               ),
+              if (state.deviceIsTelevision ||
+                  state.surface == AppSurface.tv ||
+                  largeScreenModeOf(context))
+                _AppSliderRow(
+                  key: const ValueKey('tv-lyric-font-size'),
+                  label: '歌词字号',
+                  valueText: '${state.lyricFontSize.round()} px',
+                  subtitle: '调整电视端播放页歌词文字大小',
+                  value: state.lyricFontSize,
+                  min: 14,
+                  max: 40,
+                  divisions: 26,
+                  onChanged: (double value) =>
+                      unawaited(state.setLyricFontSize(value)),
+                ),
               _AppSliderRow(
                 label: '歌词模糊强度',
                 valueText: '${(state.lyricBlurIntensity * 100).round()}%',
@@ -1672,6 +1698,18 @@ class _SettingsOverview extends StatelessWidget {
                     ],
                   ),
                 ),
+              ),
+              _AppSliderRow(
+                key: const ValueKey('plugin-canvas-fps'),
+                label: '舞台帧率',
+                subtitle: '插件舞台按实际时钟调度，范围 1–500 fps',
+                valueText: '${state.pluginCanvasFps.round()} fps',
+                value: state.pluginCanvasFps,
+                min: kPluginCanvasFpsMin,
+                max: kPluginCanvasFpsMax,
+                divisions: (kPluginCanvasFpsMax - kPluginCanvasFpsMin).round(),
+                onChanged: (value) =>
+                    unawaited(state.setPluginCanvasFps(value)),
               ),
             ],
           ),
@@ -2684,12 +2722,22 @@ class _BackgroundPreferences extends StatelessWidget
       player ? state.playerBackground : state.backgroundMode,
     );
     final double reported = View.of(context).display.refreshRate;
-    final double refresh = (reported.isFinite && reported > 0 ? reported : 60.0)
-        .clamp(10, 1000);
+    final double displayRefresh = reported.isFinite && reported > 0
+        ? reported
+        : 60.0;
+    final double refreshForManualSetting = displayRefresh
+        .clamp(kBackgroundFpsMin, kBackgroundFpsMax)
+        .toDouble();
     final double stored = player
         ? state.playerBackgroundFps
         : state.browseBackgroundFps;
-    final double shown = (stored == 0 ? refresh : stored).clamp(10, refresh);
+    final double shown = (stored == 0 ? displayRefresh : stored)
+        .clamp(kBackgroundFpsMin, kBackgroundFpsMax)
+        .toDouble();
+    final bool exceedsVsync = stored > 0 && stored > displayRefresh;
+    final String fpsSubtitle = exceedsVsync
+        ? '当前显示器 ${displayRefresh.round()}Hz，实际显示受 VSync 限制'
+        : '最低 ${kBackgroundFpsMin.round()}fps；配置上限 ${kBackgroundFpsMax.round()}fps；实际显示受当前显示器刷新率限制';
     final color = player
         ? state.playerBackgroundColor
         : state.browseBackgroundColor;
@@ -2872,7 +2920,10 @@ class _BackgroundPreferences extends StatelessWidget
           subtitle: player ? '播放背景按当前屏幕刷新率运行' : '浏览背景按当前屏幕刷新率运行',
           value: stored == 0,
           onChanged: (value) => unawaited(
-            state.setBackgroundFps(value ? 0 : refresh, player: player),
+            state.setBackgroundFps(
+              value ? 0 : refreshForManualSetting,
+              player: player,
+            ),
           ),
         ),
       if (mode == AppBackgroundMode.nowPlayingDynamic)
@@ -2881,12 +2932,16 @@ class _BackgroundPreferences extends StatelessWidget
             player ? 'player-background-fps' : 'browse-background-fps',
           ),
           label: player ? '播放背景帧率' : '浏览背景帧率',
-          valueText: '${shown.round()} fps',
+          valueText: stored == 0
+              ? context
+                    .tr('跟随 {hz}Hz')
+                    .replaceAll('{hz}', '${displayRefresh.round()}')
+              : '${shown.round()} fps',
           value: shown,
-          min: 10,
-          max: refresh,
-          divisions: (refresh - 10).round().clamp(1, 990),
-          subtitle: '最低 10fps；关闭跟随屏幕后可手动调节',
+          min: kBackgroundFpsMin,
+          max: kBackgroundFpsMax,
+          divisions: (kBackgroundFpsMax - kBackgroundFpsMin).round(),
+          subtitle: fpsSubtitle,
           onChanged: stored == 0
               ? null
               : (value) =>

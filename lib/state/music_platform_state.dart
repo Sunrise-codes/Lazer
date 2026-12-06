@@ -97,6 +97,8 @@ class _MusicPlatformState {
 
   bool busy = false;
   int _request = 0;
+  bool _restoreSavedSelection = true;
+  bool _awaitingInventory = false;
   static const _selectedKey = 'lazer_music_connection';
   static const _lastAccountKey = 'lazer_last_music_account';
 
@@ -185,6 +187,7 @@ class _MusicPlatformState {
         ? identical(gateway, state.catalog.activeGateway)
         : state.activeConnectionKey == expectedActiveKey;
     if (stillSelected) {
+      _restoreSavedSelection = false;
       _activate(key);
       state._user = account;
       state.collections = UserCollections.empty;
@@ -217,6 +220,7 @@ class _MusicPlatformState {
   }
 
   Future<void> signOut(MusicGateway owner) async {
+    _restoreSavedSelection = false;
     final key = GatewayRegistry.keyOf(owner);
     cancelPending();
     _sessions.remove(key);
@@ -294,18 +298,31 @@ class _MusicPlatformState {
   }
 
   Future<void> select(String key) async {
-    if (key == state.activeConnectionKey || busy) return;
+    if (busy) return;
+    if (key == state.activeConnectionKey) {
+      if (_restoreSavedSelection && _awaitingInventory) {
+        _restoreSavedSelection = false;
+        await _save();
+      }
+      return;
+    }
     if (!state.musicConnections.any(
       (gateway) => GatewayRegistry.keyOf(gateway) == key,
     )) {
       throw ArgumentError('Unknown music connection.');
     }
     final request = ++_request;
+    _restoreSavedSelection = false;
     busy = true;
     state.notifyListeners();
     try {
       rememberActiveSession();
-      await state.listenTogether.leave();
+      final together = state.listenTogether;
+      if (together.active || together.roomId != null) {
+        await together.leave();
+      } else {
+        unawaited(together.leave());
+      }
       final target = state.musicConnections.firstWhere(
         (value) => GatewayRegistry.keyOf(value) == key,
       );
@@ -394,10 +411,8 @@ class _MusicPlatformState {
     await _retireGateways(owned);
   }
 
-  Future<void> synchronizePlugins({bool refresh = true}) async {
-    if (state._presentationDisposed) return;
+  Future<List<MusicGateway>> _restoreGateways({bool initial = false}) async {
     final registry = state.catalog.connections;
-    final activeKey = state.activeConnectionKey;
     final fresh = <MusicGateway>[];
     final provided = <String>{};
     for (final gateway in state.pluginManager.gateways) {
@@ -433,34 +448,42 @@ class _MusicPlatformState {
           ),
     );
     await _retireGateways(retired);
+    if (state._presentationDisposed) return [];
+    final check = <MusicGateway>{
+      ...fresh,
+      if (initial)
+        for (final gateway in registry.connections.whereType<MusicAccountGateway>())
+          if (gateway.user == null) gateway,
+    };
+    await Future.wait(check.map((gateway) async {
+      try {
+        await gateway.checkSession();
+      } catch (_) {
+        /* Offline credentials remain in plugin storage. */
+      }
+    }));
+    return fresh;
+  }
+
+  Future<void> synchronizePlugins() async {
     if (state._presentationDisposed) return;
-    await Future.wait([
-      for (final gateway in fresh)
-        () async {
-          try {
-            await gateway.checkSession();
-          } catch (_) {
-            /* Offline credentials remain in plugin storage. */
-          }
-        }(),
-    ]);
+    _restoreSavedSelection = false;
+    final activeKey = state.activeConnectionKey;
+    final fresh = await _restoreGateways();
     if (state._presentationDisposed) return;
     var selected = activeKey;
-    if (refresh &&
-        fresh.isNotEmpty &&
+    if (fresh.isNotEmpty &&
         state.catalog.activeGateway is LocalMusicGateway) {
       selected = GatewayRegistry.keyOf(fresh.first);
     }
-    if (registry.connections.any(
+    if (state.musicConnections.any(
       (value) => GatewayRegistry.keyOf(value) == selected,
     )) {
       _activate(selected);
     }
-    if (refresh) {
-      await _save();
-      unawaited(state._refreshMissingArtwork());
-      unawaited(state.refreshHome());
-    }
+    await _save();
+    unawaited(state._refreshMissingArtwork());
+    unawaited(state.refreshHome());
   }
 
   Future<void> saveSelection() => _save();
@@ -514,8 +537,7 @@ class _MusicPlatformState {
     return true;
   }
 
-  void _activate(String key) {
-    state.catalog.selectConnection(key);
+  void _restoreActiveUser(String key) {
     final gateway = state.catalog.activeGateway;
     SessionUser? session;
     if (gateway is LocalMusicGateway) {
@@ -526,7 +548,12 @@ class _MusicPlatformState {
       session = last == null
           ? null
           : _sessionFor(GatewayRegistry.keyOf(last), last);
-      if (session == null) {
+      final waitingForAccount = _awaitingInventory &&
+          _lastSessionKey != null &&
+          !state.musicConnections.any(
+            (gateway) => GatewayRegistry.keyOf(gateway) == _lastSessionKey,
+          );
+      if (session == null && !waitingForAccount) {
         for (final candidate in state.musicConnections) {
           if (candidate is LocalMusicGateway) continue;
           final candidateKey = GatewayRegistry.keyOf(candidate);
@@ -551,6 +578,12 @@ class _MusicPlatformState {
     } else {
       state._user = SessionUser.guest;
     }
+  }
+
+  void _activate(String key) {
+    state.catalog.selectConnection(key);
+    _restoreActiveUser(key);
+    final gateway = state.catalog.activeGateway;
     state.collections =
         _collectionsByAccount[gateway.cacheNamespace] ?? UserCollections.empty;
     state._qrConfirmed = false;
@@ -566,31 +599,42 @@ class _MusicPlatformState {
     state.notifyListeners();
   }
 
-  Future<void> restore() async {
-    try {
-      for (final gateway
-          in state.musicConnections.whereType<MusicAccountGateway>()) {
-        if (gateway.user != null) continue;
-        try {
-          await gateway.checkSession();
-        } catch (_) {}
+  Future<List<MusicGateway>> restore({required bool initial}) async {
+    if (initial) _awaitingInventory = true;
+    final fresh = await _restoreGateways(initial: initial);
+    if (!initial) _awaitingInventory = false;
+    if (state._presentationDisposed) return fresh;
+    if (!initial && fresh.isEmpty) {
+      if (state.isLocalPlayback && state.isGuest && accounts.isNotEmpty) {
+        _restoreActiveUser(state.activeConnectionKey);
+        state.notifyListeners();
       }
+      return fresh;
+    }
+    try {
       final prefs = await SharedPreferences.getInstance();
-      _lastSessionKey = prefs.getString(_lastAccountKey);
-      final selected =
-          prefs.getString(_selectedKey) ??
-          (state.pluginManager.gateways.isEmpty
-              ? null
-              : GatewayRegistry.keyOf(state.pluginManager.gateways.first));
-      if (selected != null &&
-          state.musicConnections.any(
-            (gateway) => GatewayRegistry.keyOf(gateway) == selected,
-          )) {
+      if (state._presentationDisposed) return fresh;
+      if (!_restoreSavedSelection) {
+        if (state.isLocalPlayback) _restoreActiveUser(state.activeConnectionKey);
+        return fresh;
+      }
+      final first = state.pluginManager.gateways.firstOrNull;
+      final preferred = prefs.getString(_selectedKey) ??
+          (first == null ? null : GatewayRegistry.keyOf(first));
+      final current = state.activeConnectionKey;
+      final selected = state.musicConnections.any(
+        (gateway) => GatewayRegistry.keyOf(gateway) == preferred,
+      ) ? preferred! : current;
+      if (initial || selected != current) {
+        _lastSessionKey = prefs.getString(_lastAccountKey);
         _activate(selected);
-      } else {
-        _activate(state.activeConnectionKey);
+        if (!initial && selected != current) unawaited(state.refreshHome());
+      } else if (state.isLocalPlayback) {
+        _lastSessionKey = prefs.getString(_lastAccountKey);
+        _restoreActiveUser(current);
       }
     } catch (_) {}
+    return fresh;
   }
 
   Future<void> _save() async {

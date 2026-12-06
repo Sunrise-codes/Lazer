@@ -18,6 +18,7 @@ import '../ui/layout_system.dart';
 import 'lua_plugin_runtime.dart';
 import 'lua_theme_engine.dart';
 import 'plugin_manifest.dart';
+import 'plugin_font_store_web.dart';
 
 import 'wasm/wasm_module_policy.dart';
 import 'wasm/wasm_module_store_web.dart';
@@ -40,6 +41,7 @@ class InstalledPlugin {
   });
 
   final PluginManifest manifest;
+  String? _fontRevision;
   WasmConsoleSpec? console;
   bool enabled;
   bool networkGranted = false;
@@ -164,6 +166,7 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
 
   void notifyProxyUpdated({required ProxyMode mode, String? endpoint}) {}
   Future<void>? _restoring;
+  Future<void>? _startupRestoring;
 
   /// The plugin whose automatic restart budget ran out, or null.
   ///
@@ -279,8 +282,11 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
     }
     plugin.settings.removeWhere((value) => value.id == setting.id);
     plugin.settings.add(setting);
-    plugin.settingValues[setting.id] = setting.value;
-    await _persistSettingValues(plugin);
+    if (!plugin.settingValues.containsKey(setting.id) ||
+        plugin.settingValues[setting.id] != setting.value) {
+      plugin.settingValues[setting.id] = setting.value;
+      await _persistSettingValues(plugin);
+    }
     _notify();
     return setting.value;
   }
@@ -347,12 +353,36 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
 
   Future<void> restore() => _restoring ??= _restore();
 
+  Future<void> restoreStartupPlugins() {
+    final allPlugins = restore();
+    return _startupRestoring ?? allPlugins;
+  }
+
   Future<void> _restore() async {
+    final remaining = <(InstalledPlugin, Map)>[];
+    await (_startupRestoring = _restorePriorityPlugins(remaining));
+    if (remaining.isEmpty || _disposed) return;
+    await Future<void>.delayed(Duration.zero);
+    await _startRestoredPlugins(remaining);
+    _plugins.sort(
+      (left, right) => left.manifest.id.compareTo(right.manifest.id),
+    );
+    _notify();
+  }
+
+  Future<void> _restorePriorityPlugins(
+    List<(InstalledPlugin, Map)> remaining,
+  ) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      for (final key in prefs.getKeys().where(
-        (value) => value.startsWith('lazer.web.plugin.'),
-      )) {
+      final keys =
+          prefs
+              .getKeys()
+              .where((value) => value.startsWith('lazer.web.plugin.'))
+              .toList()
+            ..sort();
+      for (final key in keys) {
+        if (_disposed) return;
         try {
           final value = jsonDecode(prefs.getString(key) ?? '') as Map;
           final manifest = PluginManifest.fromJson(
@@ -363,33 +393,7 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
             manifest,
             enabled: value['enabled'] != false,
           );
-          if (manifest.runtime == PluginRuntimeKind.lua) {
-            plugin.networkGranted = value['networkGranted'] == true;
-            plugin.socketGranted = value['socketGranted'] == true;
-            plugin.socketServerGranted = value['socketServerGranted'] == true;
-            plugin.websocketGranted = value['websocketGranted'] == true;
-            plugin.websocketServerGranted = value['websocketServerGranted'] == true;
-            plugin.filesystemGranted = value['filesystemGranted'] == true;
-          } else {
-            plugin.networkGranted = manifest.domains.isNotEmpty && value['networkGranted'] == true;
-            if (!plugin.enabled) await _readWasm(manifest.id, value, 'module');
-          }
-          final grants = value['dataGranted'];
-          if (grants is List) {
-            for (final scope in manifest.dataPermissions) {
-              if (grants.contains(scope)) {
-                plugin.dataAccess.setGranted(scope, true);
-              }
-            }
-          }
-          final rawSettings = value['settingValues'];
-          if (rawSettings is Map) {
-            plugin.settingValues.addAll(Map<String, Object?>.from(rawSettings));
-          }
-          _plugins.add(plugin);
-          if (plugin.enabled) {
-            await _start(plugin, value);
-          }
+          remaining.add((plugin, value));
         } catch (_) {
           // Ignore a partially written or obsolete browser record.
         }
@@ -397,31 +401,139 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
     } catch (_) {
       // Browser storage can be disabled; the current session remains usable.
     }
+    final priority = remaining
+        .where(
+          (entry) => entry.$1.enabled && entry.$1.manifest.isStartupPriority,
+        )
+        .toList();
+    remaining.removeWhere(
+      (entry) => entry.$1.enabled && entry.$1.manifest.isStartupPriority,
+    );
+    await _startRestoredPlugins(priority);
+    _plugins.sort(
+      (left, right) => left.manifest.id.compareTo(right.manifest.id),
+    );
     _notify();
   }
 
-  Future<Uint8List> readPageModule(InstalledPlugin plugin) async {
+  Future<void> _startRestoredPlugins(List<(InstalledPlugin, Map)> group) async {
+    await Future.wait<void>([
+      for (final (plugin, record) in group)
+        _restoreInstalledPlugin(plugin, record),
+    ]);
+  }
+
+  Future<void> _restoreInstalledPlugin(
+    InstalledPlugin plugin,
+    Map record,
+  ) async {
+    final manifest = plugin.manifest;
+    try {
+      if (manifest.fonts.isNotEmpty || manifest.textures.isNotEmpty) {
+        final revision = record['fontRevision'];
+        if (revision is! String ||
+            !RegExp(r'^[a-f0-9]{64}$').hasMatch(revision)) {
+          throw const FormatException('Missing plugin font revision');
+        }
+        plugin._fontRevision = revision;
+      }
+      if (manifest.runtime == PluginRuntimeKind.lua) {
+        plugin.networkGranted = record['networkGranted'] == true;
+        plugin.socketGranted = record['socketGranted'] == true;
+        plugin.socketServerGranted = record['socketServerGranted'] == true;
+        plugin.websocketGranted = record['websocketGranted'] == true;
+        plugin.websocketServerGranted =
+            record['websocketServerGranted'] == true;
+        plugin.filesystemGranted = record['filesystemGranted'] == true;
+      } else {
+        plugin.networkGranted =
+            manifest.domains.isNotEmpty && record['networkGranted'] == true;
+        if (!plugin.enabled) await _readWasm(manifest.id, record, 'module');
+      }
+      final grants = record['dataGranted'];
+      if (grants is List) {
+        for (final scope in manifest.dataPermissions) {
+          if (grants.contains(scope)) plugin.dataAccess.setGranted(scope, true);
+        }
+      }
+      final rawSettings = record['settingValues'];
+      if (rawSettings is Map) {
+        plugin.settingValues.addAll(Map<String, Object?>.from(rawSettings));
+      }
+      if (_disposed) return;
+      _plugins.add(plugin);
+      if (plugin.enabled) await _start(plugin, record);
+    } catch (_) {
+      plugin.error ??= '插件启动失败，请检查插件版本或重新导入。';
+      if (!_plugins.contains(plugin) && !_disposed) _plugins.add(plugin);
+    }
+  }
+
+  void _checkPageActive(InstalledPlugin plugin) {
     if (!plugin.enabled ||
         plugin.runtime == null ||
         !_plugins.contains(plugin) ||
         !plugin.manifest.supportsCanvas) {
       throw StateError('Plugin page is inactive');
     }
+  }
+
+  Future<Uint8List> readPageModule(InstalledPlugin plugin) async {
+    _checkPageActive(plugin);
     final prefs = await SharedPreferences.getInstance();
     final record =
         jsonDecode(prefs.getString(_key(plugin.manifest.id)) ?? '{}') as Map;
     return _readWasm(plugin.manifest.id, record, 'viewModule');
   }
 
-  Future<WasmConsoleSession> openConsole(InstalledPlugin plugin, String language) async {
+  Future<Map<String, Uint8List>> readPageFonts(InstalledPlugin plugin) async {
+    return _readPageFiles(plugin, plugin.manifest.fonts, textures: false);
+  }
+
+  Future<Map<String, Uint8List>> readPageTextures(
+    InstalledPlugin plugin,
+  ) async {
+    return _readPageFiles(plugin, plugin.manifest.textures, textures: true);
+  }
+
+  Future<Map<String, Uint8List>> _readPageFiles(
+    InstalledPlugin plugin,
+    Map<String, String> aliases, {
+    required bool textures,
+  }) async {
+    _checkPageActive(plugin);
+    final manifest = plugin.manifest;
+    if (aliases.isEmpty) return const {};
+    final files = await readPluginFontFiles(
+      manifest.id,
+      plugin._fontRevision!,
+      aliases.values.toSet(),
+      textures: textures,
+    );
+    _checkPageActive(plugin);
+    return aliases.map((alias, path) => MapEntry(alias, files[path]!));
+  }
+
+  Future<WasmConsoleSession> openConsole(
+    InstalledPlugin plugin,
+    String language,
+  ) async {
     final spec = plugin.console;
-    if (busy || spec == null || !plugin.enabled || plugin.runtime == null || !_plugins.contains(plugin)) {
+    if (busy ||
+        spec == null ||
+        !plugin.enabled ||
+        plugin.runtime == null ||
+        !_plugins.contains(plugin)) {
       throw StateError('Console is inactive');
     }
     return prepareWasmConsole(plugin.manifest.id, spec, language);
   }
 
-  static Future<Uint8List> _readWasm(String id, Map record, String field) async {
+  static Future<Uint8List> _readWasm(
+    String id,
+    Map record,
+    String field,
+  ) async {
     final bundle = record['wasmBundle'];
     if (bundle != null) {
       if (bundle is! String || bundle.length != 64) {
@@ -433,7 +545,8 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
     }
     final encoded = record['${field}Base64'];
     const maxEncodedLength = ((maxWasmModuleBytes + 2) ~/ 3) * 4;
-    if (encoded is! String || encoded.length > maxEncodedLength ||
+    if (encoded is! String ||
+        encoded.length > maxEncodedLength ||
         encoded.length % 4 != 0) {
       throw const FormatException('Invalid persisted Wasm module');
     }
@@ -442,91 +555,28 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
     return bytes;
   }
 
-  Future<PluginRuntime> _createRuntime(InstalledPlugin plugin, Map record) async {
-      final metadata = record['manifest'];
-      if (metadata is! Map || metadata['id'] != plugin.manifest.id) {
-        throw const FormatException('Mismatched installed plugin record');
-      }
-      if (plugin.manifest.runtime == PluginRuntimeKind.wasm) {
-        final rawResources = record['resources'];
-        final resources = rawResources is Map
-            ? Map<String, String>.from(rawResources)
-            : <String, String>{};
-        late final WasmPluginRuntime wasm;
-        bool active() =>
-            !_disposed &&
-            plugin.enabled &&
-            _plugins.contains(plugin) &&
-            identical(plugin.runtime, wasm) &&
-            wasm.acceptsCalls;
-        final bridge = LuaPluginHostBridge(
-          manifest: plugin.manifest,
-          resources: resources,
-          dataDirectory: plugin.manifest.id,
-          instructionLimit: luaVmInstructionLimit,
-          networkGranted: plugin.networkGranted,
-          socketGranted: plugin.socketGranted,
-          socketServerGranted: plugin.socketServerGranted,
-          websocketGranted: plugin.websocketGranted,
-          websocketServerGranted: plugin.websocketServerGranted,
-          filesystemGranted: plugin.filesystemGranted,
-          permissionRequester: (permission) =>
-              _requestPermission(plugin, permission),
-          onSettingAdded: (spec) => _registerSetting(plugin, spec),
-          onPlayerMenuItemAdded: (spec) => _registerPlayerMenuItem(plugin, spec),
-          onPageAdded: (spec) => _registerPage(plugin, spec),
-          onPageEdited: (spec) => _editPage(plugin, spec),
-          pageNavigation: () => active() ? pageNavigation : null,
-          onPlayerControl: (spec) => plugin.dataAccess.dispatch(
-            spec,
-            prompt: (permission) async {
-              final granted =
-                  await onPermissionRequest?.call(plugin, permission) ?? false;
-              return active() && granted;
-            },
-            persist: () => _saveDataPermissions(plugin),
-            isActive: active,
-            backend: (request) async {
-              if (!plugin.enabled || !_plugins.contains(plugin)) {
-                throw const PluginException('Plugin is disabled');
-              }
-              return onPlayerControl?.call(request);
-            },
-          ),
-          onColors: (spec) {
-            if (!active()) throw const PluginException('Plugin is disabled');
-            final apply = onColors;
-            if (apply == null) {
-              throw const PluginException('Color control is unavailable');
-            }
-            return apply(spec);
-          },
-        );
-        wasm = WasmPluginRuntime(
-          moduleBytes: await _readWasm(plugin.manifest.id, record, 'module'),
-          hostBridge: bridge,
-        );
-        return wasm;
-      }
-      final rawSources = record['sources'];
+  Future<PluginRuntime> _createRuntime(
+    InstalledPlugin plugin,
+    Map record,
+  ) async {
+    final metadata = record['manifest'];
+    if (metadata is! Map || metadata['id'] != plugin.manifest.id) {
+      throw const FormatException('Mismatched installed plugin record');
+    }
+    if (plugin.manifest.runtime == PluginRuntimeKind.wasm) {
       final rawResources = record['resources'];
-      final sources = rawSources is Map
-          ? Map<String, String>.from(rawSources)
-          : <String, String>{};
       final resources = rawResources is Map
           ? Map<String, String>.from(rawResources)
           : <String, String>{};
-      if (sources.isEmpty) throw const FormatException('Plugin source missing');
-      late final LuaPluginRuntime runtime;
-      bool isCurrentRuntime() =>
+      late final WasmPluginRuntime wasm;
+      bool active() =>
           !_disposed &&
           plugin.enabled &&
           _plugins.contains(plugin) &&
-          identical(plugin.runtime, runtime) &&
-          runtime.acceptsCalls;
-      runtime = LuaPluginRuntime(
+          identical(plugin.runtime, wasm) &&
+          wasm.acceptsCalls;
+      final bridge = LuaPluginHostBridge(
         manifest: plugin.manifest,
-        sources: sources,
         resources: resources,
         dataDirectory: plugin.manifest.id,
         instructionLimit: luaVmInstructionLimit,
@@ -542,31 +592,25 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
         onPlayerMenuItemAdded: (spec) => _registerPlayerMenuItem(plugin, spec),
         onPageAdded: (spec) => _registerPage(plugin, spec),
         onPageEdited: (spec) => _editPage(plugin, spec),
-        pageNavigation: () => isCurrentRuntime() ? pageNavigation : null,
-        onPlayerControl: (spec) {
-          final revision = runtime.sessionRevision;
-          bool active() => isCurrentRuntime() && runtime.sessionRevision == revision;
-          return plugin.dataAccess.dispatch(
-            spec,
-            prompt: (permission) async {
-              final granted =
-                  await onPermissionRequest?.call(plugin, permission) ?? false;
-              return active() && granted;
-            },
-            persist: () => _saveDataPermissions(plugin),
-            isActive: active,
-            backend: (request) async {
-              if (!plugin.enabled || !_plugins.contains(plugin)) {
-                throw const PluginException('Plugin is disabled');
-              }
-              return onPlayerControl?.call(request);
-            },
-          );
-        },
+        pageNavigation: () => active() ? pageNavigation : null,
+        onPlayerControl: (spec) => plugin.dataAccess.dispatch(
+          spec,
+          prompt: (permission) async {
+            final granted =
+                await onPermissionRequest?.call(plugin, permission) ?? false;
+            return active() && granted;
+          },
+          persist: () => _saveDataPermissions(plugin),
+          isActive: active,
+          backend: (request) async {
+            if (!plugin.enabled || !_plugins.contains(plugin)) {
+              throw const PluginException('Plugin is disabled');
+            }
+            return onPlayerControl?.call(request);
+          },
+        ),
         onColors: (spec) {
-          if (!plugin.enabled || !_plugins.contains(plugin)) {
-            throw const PluginException('Plugin is disabled');
-          }
+          if (!active()) throw const PluginException('Plugin is disabled');
           final apply = onColors;
           if (apply == null) {
             throw const PluginException('Color control is unavailable');
@@ -574,22 +618,128 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
           return apply(spec);
         },
       );
-      return runtime;
+      wasm = WasmPluginRuntime(
+        moduleBytes: await _readWasm(plugin.manifest.id, record, 'module'),
+        hostBridge: bridge,
+      );
+      return wasm;
+    }
+    final rawSources = record['sources'];
+    final rawResources = record['resources'];
+    final sources = rawSources is Map
+        ? Map<String, String>.from(rawSources)
+        : <String, String>{};
+    final resources = rawResources is Map
+        ? Map<String, String>.from(rawResources)
+        : <String, String>{};
+    if (sources.isEmpty) throw const FormatException('Plugin source missing');
+    late final LuaPluginRuntime runtime;
+    bool isCurrentRuntime() =>
+        !_disposed &&
+        plugin.enabled &&
+        _plugins.contains(plugin) &&
+        identical(plugin.runtime, runtime) &&
+        runtime.acceptsCalls;
+    runtime = LuaPluginRuntime(
+      manifest: plugin.manifest,
+      sources: sources,
+      resources: resources,
+      dataDirectory: plugin.manifest.id,
+      instructionLimit: luaVmInstructionLimit,
+      networkGranted: plugin.networkGranted,
+      socketGranted: plugin.socketGranted,
+      socketServerGranted: plugin.socketServerGranted,
+      websocketGranted: plugin.websocketGranted,
+      websocketServerGranted: plugin.websocketServerGranted,
+      filesystemGranted: plugin.filesystemGranted,
+      permissionRequester: (permission) =>
+          _requestPermission(plugin, permission),
+      onSettingAdded: (spec) => _registerSetting(plugin, spec),
+      onPlayerMenuItemAdded: (spec) => _registerPlayerMenuItem(plugin, spec),
+      onPageAdded: (spec) => _registerPage(plugin, spec),
+      onPageEdited: (spec) => _editPage(plugin, spec),
+      pageNavigation: () => isCurrentRuntime() ? pageNavigation : null,
+      onPlayerControl: (spec) {
+        final revision = runtime.sessionRevision;
+        bool active() =>
+            isCurrentRuntime() && runtime.sessionRevision == revision;
+        return plugin.dataAccess.dispatch(
+          spec,
+          prompt: (permission) async {
+            final granted =
+                await onPermissionRequest?.call(plugin, permission) ?? false;
+            return active() && granted;
+          },
+          persist: () => _saveDataPermissions(plugin),
+          isActive: active,
+          backend: (request) async {
+            if (!plugin.enabled || !_plugins.contains(plugin)) {
+              throw const PluginException('Plugin is disabled');
+            }
+            return onPlayerControl?.call(request);
+          },
+        );
+      },
+      onColors: (spec) {
+        if (!plugin.enabled || !_plugins.contains(plugin)) {
+          throw const PluginException('Plugin is disabled');
+        }
+        final apply = onColors;
+        if (apply == null) {
+          throw const PluginException('Color control is unavailable');
+        }
+        return apply(spec);
+      },
+    );
+    return runtime;
   }
 
   Future<void> _start(InstalledPlugin plugin, Map record) async {
+    PluginRuntime? runtime;
     try {
       plugin.settings.clear();
       plugin.playerMenuItems.clear();
       plugin.pages.clear();
-      final runtime = await _createRuntime(plugin, record);
+      runtime = await _createRuntime(plugin, record);
+      if (_disposed ||
+          !plugin.enabled ||
+          !_plugins.contains(plugin) ||
+          plugin.runtime != null) {
+        await runtime.shutdown();
+        return;
+      }
       plugin.dataAccess.resume();
       plugin.runtime = runtime;
       await runtime.start();
-      final description = await describePluginRuntime(runtime, plugin.manifest.runtime);
+      if (!identical(plugin.runtime, runtime) ||
+          !plugin.enabled ||
+          !_plugins.contains(plugin)) {
+        await runtime.shutdown();
+        return;
+      }
+      final description = await describePluginRuntime(
+        runtime,
+        plugin.manifest.runtime,
+      );
+      if (!identical(plugin.runtime, runtime) ||
+          !plugin.enabled ||
+          !_plugins.contains(plugin)) {
+        await runtime.shutdown();
+        return;
+      }
       plugin.console = WasmConsoleSpec.parse(plugin.manifest, description);
-      LuaPluginPageEditor.registerDescription(plugin.manifest, description, plugin.pages);
+      LuaPluginPageEditor.registerDescription(
+        plugin.manifest,
+        description,
+        plugin.pages,
+      );
       final skin = await LuaThemeEngine.load(runtime, description);
+      if (!identical(plugin.runtime, runtime) ||
+          !plugin.enabled ||
+          !_plugins.contains(plugin)) {
+        await runtime.shutdown();
+        return;
+      }
       plugin.theme = skin?.theme;
       plugin.layout = skin?.layout;
       MediaRequestRules.register(plugin.manifest.id, [
@@ -604,11 +754,11 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
       final declared = description is Map ? description['providers'] : null;
       final bool declaresNoProviders = declared is Map && declared.isEmpty;
       final bool allowsGateway = plugin.manifest.type == PluginType.gateway;
-      final providers = !allowsGateway && plugin.manifest.runtime == PluginRuntimeKind.wasm
+      final providers = !allowsGateway
           ? const <Map>[]
           : declared is List
           ? declared.whereType<Map>().toList()
-          : !allowsGateway || declaresNoProviders
+          : declaresNoProviders
           ? const <Map>[]
           : <Map>[
               <String, dynamic>{
@@ -654,6 +804,10 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
       }
       plugin.error = null;
     } catch (_) {
+      if (runtime != null && !identical(plugin.runtime, runtime)) {
+        await runtime.shutdown();
+        return;
+      }
       MediaRequestRules.remove(plugin.manifest.id);
       plugin.dataAccess.suspend();
       await plugin.runtime?.shutdown();
@@ -668,8 +822,13 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
     }
   }
 
-  Map<String, dynamic> _installRecord(InstalledPlugin plugin, PluginPackage package, String? wasmBundle) => {
+  Map<String, dynamic> _installRecord(
+    InstalledPlugin plugin,
+    PluginPackage package,
+    String? wasmBundle,
+  ) => {
     'manifest': plugin.manifest.toJson(),
+    if (plugin._fontRevision != null) 'fontRevision': plugin._fontRevision,
     'sources': package.sources,
     'resources': package.resources,
     'wasmBundle': ?wasmBundle,
@@ -698,67 +857,9 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
           expectedVersion != null && manifest.version != expectedVersion) {
         throw const FormatException('插件包与市场信息不一致，请刷新插件源后重试。');
       }
-      final probePages = <LuaPluginPage>[];
-      Future<Object?> probeSetting(Map<String, dynamic> spec) async =>
-          LuaPluginSetting.fromSpec(
-            pluginId: manifest.id,
-            pluginName: manifest.name,
-            spec: spec,
-          ).value;
-      Future<Object?> probeMenu(Map<String, dynamic> spec) async {
-        LuaPlayerMenuItem.fromSpec(
-          pluginId: manifest.id,
-          pluginName: manifest.name,
-          spec: spec,
-        );
-        return true;
-      }
-
-      Future<Object?> probePage(Map<String, dynamic> spec) async {
-        LuaPluginPageEditor.register(
-          probePages,
-          LuaPluginPage.fromSpec(
-            pluginId: manifest.id,
-            pluginName: manifest.name,
-            spec: spec,
-          ),
-        );
-        return true;
-      }
-
-      Future<Object?> probePageEdit(Map<String, dynamic> spec) async =>
-          LuaPluginPageEditor.apply(
-            pages: probePages,
-            pluginId: manifest.id,
-            pluginName: manifest.name,
-            spec: spec,
-          );
-      final String probeData = ':probe:${manifest.id}';
-      final PluginRuntime probe = manifest.runtime == PluginRuntimeKind.wasm
-          ? WasmPluginRuntime(
-              moduleBytes: package.files[manifest.entry]!,
-              hostBridge: LuaPluginHostBridge(
-                manifest: manifest,
-                resources: package.resources,
-                dataDirectory: probeData,
-                onSettingAdded: probeSetting,
-                onPlayerMenuItemAdded: probeMenu,
-                onPageAdded: probePage,
-                onPageEdited: probePageEdit,
-              ),
-            )
-          : LuaPluginRuntime(
-        manifest: manifest,
-        sources: package.sources,
-        resources: package.resources,
-        dataDirectory: probeData,
-        onSettingAdded: probeSetting,
-        onPlayerMenuItemAdded: probeMenu,
-        onPageAdded: probePage,
-        onPageEdited: probePageEdit,
-      );
-      await probePluginRuntime(probe, manifest.runtime, manifest: manifest);
-      final previous = _plugins.where((v) => v.manifest.id == manifest.id).firstOrNull;
+      final previous = _plugins
+          .where((v) => v.manifest.id == manifest.id)
+          .firstOrNull;
       final prefs = await SharedPreferences.getInstance();
       final key = _key(manifest.id);
       final previousRaw = prefs.getString(key);
@@ -768,7 +869,15 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
       if (previous != null && previousRecord == null) {
         throw const FormatException('已安装插件记录无效，请重新导入。');
       }
-      final plugin = InstalledPlugin(manifest, enabled: previous?.enabled ?? true);
+      final plugin = InstalledPlugin(
+        manifest,
+        enabled: previous?.enabled ?? true,
+      );
+      final newFonts = plugin._fontRevision =
+          manifest.fonts.isEmpty && manifest.textures.isEmpty
+          ? null
+          : sha256.convert(bytes).toString();
+      final oldFonts = previous?._fontRevision;
       if (previous != null) plugin.settingValues.addAll(previous.settingValues);
       final entry = package.files[manifest.entry]!;
       final view = package.files[wasmPageModuleName];
@@ -777,6 +886,68 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
           : null;
       final previousBundle = previousRecord?['wasmBundle'];
       final record = _installRecord(plugin, package, bundle);
+      if (!plugin.enabled) {
+        final probePages = <LuaPluginPage>[];
+        Future<Object?> probeSetting(Map<String, dynamic> spec) async =>
+            LuaPluginSetting.fromSpec(
+              pluginId: manifest.id,
+              pluginName: manifest.name,
+              spec: spec,
+            ).value;
+        Future<Object?> probeMenu(Map<String, dynamic> spec) async {
+          LuaPlayerMenuItem.fromSpec(
+            pluginId: manifest.id,
+            pluginName: manifest.name,
+            spec: spec,
+          );
+          return true;
+        }
+
+        Future<Object?> probePage(Map<String, dynamic> spec) async {
+          LuaPluginPageEditor.register(
+            probePages,
+            LuaPluginPage.fromSpec(
+              pluginId: manifest.id,
+              pluginName: manifest.name,
+              spec: spec,
+            ),
+          );
+          return true;
+        }
+
+        Future<Object?> probePageEdit(Map<String, dynamic> spec) async =>
+            LuaPluginPageEditor.apply(
+              pages: probePages,
+              pluginId: manifest.id,
+              pluginName: manifest.name,
+              spec: spec,
+            );
+        final probeData = ':probe:${manifest.id}';
+        final PluginRuntime probe = manifest.runtime == PluginRuntimeKind.wasm
+            ? WasmPluginRuntime(
+                moduleBytes: package.files[manifest.entry]!,
+                hostBridge: LuaPluginHostBridge(
+                  manifest: manifest,
+                  resources: package.resources,
+                  dataDirectory: probeData,
+                  onSettingAdded: probeSetting,
+                  onPlayerMenuItemAdded: probeMenu,
+                  onPageAdded: probePage,
+                  onPageEdited: probePageEdit,
+                ),
+              )
+            : LuaPluginRuntime(
+                manifest: manifest,
+                sources: package.sources,
+                resources: package.resources,
+                dataDirectory: probeData,
+                onSettingAdded: probeSetting,
+                onPlayerMenuItemAdded: probeMenu,
+                onPageAdded: probePage,
+                onPageEdited: probePageEdit,
+              );
+        await probePluginRuntime(probe, manifest.runtime, manifest: manifest);
+      }
       previous?.dataAccess.suspend();
       try {
         await beforeChange?.call(manifest.id);
@@ -791,10 +962,33 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
       _plugins.add(plugin);
       try {
         if (bundle != null) {
-          await writeStoredWasmModules('${manifest.id}/$bundle', entry: entry, view: view);
+          await writeStoredWasmModules(
+            '${manifest.id}/$bundle',
+            entry: entry,
+            view: view,
+          );
+        }
+        if (newFonts != null) {
+          await writePluginFonts(manifest.id, newFonts, {
+            for (final path in {
+              ...manifest.fonts.values,
+              ...manifest.textures.values,
+            })
+              path: package.files[path]!,
+          });
         }
         if (manifest.consoleImage != null) {
-          await storeConsoleImage(manifest.id, package.files[manifest.consoleImage]!);
+          if (manifest.consoleDiskSha256 case final digest?) {
+            await storeConsoleDisk(
+              manifest.id,
+              package.files[manifest.consoleDisk]!,
+              digest,
+            );
+          }
+          await storeConsoleImage(
+            manifest.id,
+            package.files[manifest.consoleImage]!,
+          );
         }
         // Publish a fresh record before Lua startup can persist settings/grants.
         // A failure restores the complete old record, including the old code.
@@ -803,11 +997,24 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
         }
         if (plugin.enabled) {
           await _start(plugin, record);
-          if (plugin.error != null) throw const PluginException('新插件无法启动，已保留旧版本。');
+          if (plugin.error != null)
+            throw const PluginException('新插件无法启动，已保留旧版本。');
         }
         await afterChange?.call();
-        if (previous?.manifest.consoleImage != null && manifest.consoleImage == null) {
+        if (previous?.manifest.consoleImage != null &&
+            manifest.consoleImage == null) {
           await removeConsoleImage(manifest.id);
+        }
+        final oldSeed = previous?.manifest.consoleDiskSha256;
+        if (oldSeed != null && oldSeed != manifest.consoleDiskSha256) {
+          try {
+            await removeConsoleDisk(manifest.id, oldSeed);
+          } catch (_) {}
+        }
+        if (oldFonts != null && oldFonts != newFonts) {
+          try {
+            await writePluginFonts(manifest.id, oldFonts, null);
+          } catch (_) {}
         }
         if (previousBundle is String && previousBundle != bundle) {
           await writeStoredWasmModules('${manifest.id}/$previousBundle');
@@ -818,9 +1025,24 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
         await plugin.runtime?.shutdown();
         MediaRequestRules.remove(manifest.id);
         _plugins.remove(plugin);
-        if (previous?.manifest.consoleImage == null && manifest.consoleImage != null) {
+        if (newFonts != null && newFonts != oldFonts) {
+          try {
+            await writePluginFonts(manifest.id, newFonts, null);
+          } catch (_) {}
+        }
+        if (previous?.manifest.consoleImage == null &&
+            manifest.consoleImage != null) {
           // Restore metadata even when browser storage itself is unavailable.
-          try { await removeConsoleImage(manifest.id); } catch (_) {}
+          try {
+            await removeConsoleImage(manifest.id);
+          } catch (_) {}
+        }
+        final newSeed = manifest.consoleDiskSha256;
+        if (newSeed != null &&
+            newSeed != previous?.manifest.consoleDiskSha256) {
+          try {
+            await removeConsoleDisk(manifest.id, newSeed);
+          } catch (_) {}
         }
         if (previousRaw == null) {
           await prefs.remove(key);
@@ -828,7 +1050,9 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
           await prefs.setString(key, previousRaw);
         }
         if (bundle != null && bundle != previousBundle) {
-          try { await writeStoredWasmModules('${manifest.id}/$bundle'); } catch (_) {}
+          try {
+            await writeStoredWasmModules('${manifest.id}/$bundle');
+          } catch (_) {}
         }
         if (previous != null) {
           _plugins.add(previous);
@@ -909,7 +1133,8 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
   Future<void> setNetworkPermission(String id, bool granted) async {
     if (busy) throw const PluginException('正在处理插件，请稍候。');
     final plugin = _plugins.firstWhere((value) => value.manifest.id == id);
-    if (plugin.manifest.domains.isEmpty) plugin.manifest.checkHostGrant(granted);
+    if (plugin.manifest.domains.isEmpty)
+      plugin.manifest.checkHostGrant(granted);
     if (plugin.networkGranted == granted) return;
     busy = true;
     _notify();
@@ -1051,8 +1276,11 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
       throw const PluginException('插件页面控件值无效。');
     }
     final elements = [...page.elements];
-    elements[elementIndex] = element.type == LuaPluginPageElementType.secretField || element.type == LuaPluginPageElementType.qrInput
-        ? element : element.copyWithValue(value);
+    elements[elementIndex] =
+        element.type == LuaPluginPageElementType.secretField ||
+            element.type == LuaPluginPageElementType.qrInput
+        ? element
+        : element.copyWithValue(value);
     plugin.pages[pageIndex] = page.copyWithElements(elements);
     _notify();
     await plugin.runtime?.invoke('page_event', {
@@ -1078,13 +1306,21 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
       MediaRequestRules.remove(id);
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString(_key(id));
-      final bundle = raw == null ? null : (jsonDecode(raw) as Map)['wasmBundle'];
+      final bundle = raw == null
+          ? null
+          : (jsonDecode(raw) as Map)['wasmBundle'];
       await prefs.remove(_key(id));
       _plugins.remove(plugin);
       _notify();
       try {
         if (bundle is String) await writeStoredWasmModules('$id/$bundle');
-        if (plugin.manifest.consoleImage != null) await removeConsoleImage(id);
+        await Future.wait([
+          if (plugin._fontRevision case final revision?)
+            writePluginFonts(id, revision, null),
+          if (plugin.manifest.consoleDiskSha256 case final digest?)
+            removeConsoleDisk(id, digest),
+          if (plugin.manifest.consoleImage != null) removeConsoleImage(id),
+        ]);
       } finally {
         await afterChange?.call();
       }

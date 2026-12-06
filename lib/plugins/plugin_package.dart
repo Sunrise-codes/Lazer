@@ -5,34 +5,45 @@ import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
 
+import '../theme/font_file.dart';
 import 'plugin_manifest.dart';
 
 import 'wasm/wasm_module_policy.dart';
 import 'wasm_console.dart';
 
-const maxPluginArchiveBytes = 16 * 1024 * 1024;
-const maxPluginFileBytes = 2 * 1024 * 1024;
-const maxPluginUnpackedBytes = 8 * 1024 * 1024;
+const maxPluginManifestBytes = 2 * 1024 * 1024;
 const maxPluginFiles = 256;
+const maxCanvasTexturePixels = 26 * 1024 * 1024;
+const maxCanvasTextureBytes = 12 * 1024 * 1024;
 
-int pluginFileSizeLimit(String name) {
+int canvasTexturePixels(Uint8List bytes) {
+  const prefix = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82];
+  if (bytes.length < 33 ||
+      !List.generate(
+        prefix.length,
+        (i) => bytes[i] == prefix[i],
+      ).every((v) => v)) {
+    throw const FormatException('Invalid canvas PNG');
+  }
+  final header = ByteData.sublistView(bytes);
+  final width = header.getUint32(16), height = header.getUint32(20);
+  if (width < 1 || height < 1 || width > 4096 || height > 4096) {
+    throw const FormatException('Invalid canvas texture dimensions');
+  }
+  return width * height;
+}
+
+int? pluginFileSizeLimit(String name) {
   if (name.endsWith('.wasm')) return maxWasmModuleBytes;
+  if (name.split('/').last == wasmConsoleDiskName) {
+    return maxConsoleDiskBytes;
+  }
   if (name.split('/').last == wasmConsoleImageName) return maxConsoleImageBytes;
-  return maxPluginFileBytes;
+  return null;
 }
 
-void validateWasmModuleBytes(Uint8List bytes) {
-  if (bytes.length > maxPluginFileBytes) {
+void validateWasmModuleBytes(Uint8List bytes) =>
     validateWasmPluginModule(bytes);
-    return;
-  }
-  const header = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
-  for (var i = 0; i < header.length; i++) {
-    if (bytes.length <= i || bytes[i] != header[i]) {
-      throw const FormatException('Wasm 插件入口必须是 WebAssembly v1 二进制模块。');
-    }
-  }
-}
 
 /// Static frontend source is data, never evaluated by the Flutter host.
 bool isPluginTextResource(String name) =>
@@ -49,7 +60,13 @@ bool isPluginTextResource(String name) =>
 
 bool isAllowedPluginFile(PluginManifest manifest, String name) =>
     (name == wasmPageModuleName && manifest.supportsCanvas) ||
-    name == 'manifest.json' || name == 'LICENSE' || name == manifest.consoleImage || isPluginTextResource(name) ||
+    manifest.fonts.containsValue(name) ||
+    manifest.textures.containsValue(name) ||
+    name == 'manifest.json' ||
+    name == 'LICENSE' ||
+    name == manifest.consoleImage ||
+    name == manifest.consoleDisk ||
+    isPluginTextResource(name) ||
     switch (manifest.runtime) {
       PluginRuntimeKind.lua => name.endsWith('.lua'),
       PluginRuntimeKind.wasm => name == manifest.entry,
@@ -76,13 +93,9 @@ class PluginPackage {
 
 /// Decode, verify and validate away from the UI isolate before any installation.
 PluginPackage decodePluginPackage(Uint8List bytes) {
-  if (bytes.length > maxPluginArchiveBytes) {
-    throw const FormatException('插件包不能超过 16 MB。');
-  }
   final archive = _openPluginZip(bytes);
   final raw = <String, Uint8List>{};
   final names = <String>{};
-  var total = 0;
   for (final file in archive) {
     if (!file.isFile || file.isSymbolicLink) continue;
     final name = _pluginZipName(file.name);
@@ -93,15 +106,12 @@ PluginPackage decodePluginPackage(Uint8List bytes) {
     if (names.length > maxPluginFiles) {
       throw const FormatException('插件文件过多。');
     }
-    // Check the ZIP's stated size before inflation, then check the actual bytes.
     final limit = pluginFileSizeLimit(name);
-    if (file.size > limit ||
-        total + file.size > maxPluginUnpackedBytes) {
+    if (limit != null && file.size > limit) {
       throw const FormatException('插件解压后体积过大。');
     }
     final content = file.content;
-    total += content.length;
-    if (content.length != file.size || total > maxPluginUnpackedBytes) {
+    if (content.length != file.size) {
       throw const FormatException('插件解压后体积过大。');
     }
     raw[name] = content;
@@ -111,18 +121,38 @@ PluginPackage decodePluginPackage(Uint8List bytes) {
   if (manifestBytes == null) {
     throw const FormatException('ZIP 根目录缺少 manifest.json。');
   }
+  if (manifestBytes.length > maxPluginManifestBytes) {
+    throw const FormatException('插件清单过大。');
+  }
   final manifest = PluginManifest.decode(utf8.decode(manifestBytes));
   final module = files[manifest.entry];
   if (module == null) throw const FormatException('缺少插件入口。');
   if (files.keys.any((name) => !isAllowedPluginFile(manifest, name))) {
     throw const FormatException('插件包含与运行时不匹配的文件。');
   }
-  if (manifest.consoleImage != null) validateConsoleImage(files[manifest.consoleImage]);
-  if (manifest.runtime == PluginRuntimeKind.wasm) validateWasmModuleBytes(module);
+  if (manifest.consoleDiskSha256 case final digest?)
+    validateConsoleDisk(files[manifest.consoleDisk], digest);
+  if (manifest.consoleImage != null)
+    validateConsoleImage(files[manifest.consoleImage]);
+  if (manifest.runtime == PluginRuntimeKind.wasm)
+    validateWasmModuleBytes(module);
   if (manifest.supportsCanvas) {
     final module = files[wasmPageModuleName];
     if (module == null) throw const FormatException('Missing view.wasm');
     validateWasmModuleBytes(module);
+  }
+  for (final path in manifest.fonts.values.toSet()) {
+    final bytes = files[path];
+    if (bytes == null) throw FormatException('Missing plugin font: $path');
+    validateFontFile(bytes);
+  }
+  var pixels = 0;
+  for (final path in manifest.textures.values.toSet()) {
+    final bytes = files[path];
+    if (bytes == null) throw FormatException('Missing plugin texture: $path');
+    pixels += canvasTexturePixels(bytes);
+    if (pixels > maxCanvasTexturePixels)
+      throw const FormatException('Too many canvas texture pixels');
   }
   return PluginPackage(
     manifest,

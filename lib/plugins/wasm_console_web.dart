@@ -24,12 +24,16 @@ Future<web.IDBDatabase> _database() {
   return ready.future;
 }
 
-Future<void> _write(String id, Uint8List? image) async {
+Future<void> _write(
+  String id,
+  Uint8List? image, [
+  String digest = wasmConsoleImageSha256,
+]) async {
   final db = await _database();
   try {
     final tx = db.transaction('images'.toJS, 'readwrite');
     final store = tx.objectStore('images');
-    final key = '$id/$wasmConsoleImageSha256'.toJS;
+    final key = '$id/$digest'.toJS;
     final done = Completer<void>();
     tx.oncomplete = ((web.Event _) => done.complete()).toJS;
     tx.onabort = ((web.Event _) {
@@ -47,6 +51,11 @@ Future<void> _write(String id, Uint8List? image) async {
     db.close();
   }
 }
+
+Future<void> storeConsoleDisk(String id, Uint8List image, String digest) =>
+    _write(id, image, digest);
+Future<void> removeConsoleDisk(String id, String digest) =>
+    _write(id, null, digest);
 
 Future<void> storeConsoleImage(String id, Uint8List image) => _write(id, image);
 Future<void> removeConsoleImage(String id) => _write(id, null);

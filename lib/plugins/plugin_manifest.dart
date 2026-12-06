@@ -3,6 +3,7 @@
 import 'dart:convert';
 
 const wasmPageModuleName = 'view.wasm';
+const wasmConsoleDiskName = 'alpine.ext4.gz';
 const wasmConsoleImageName = 'unkernel.wasm.gz';
 
 /// 插件类型。
@@ -64,6 +65,10 @@ class PluginManifest {
       description = json['description'] as String? ?? '',
       author = json['author'] as String? ?? '',
       entry = json['entry'] as String? ?? 'main.${runtime.name}',
+      fonts = _parseFonts(json['fonts']),
+      textures = _canvasFiles(json['textures'], 'texture', const ['.png'], 64),
+      consoleDisk = json['consoleDisk'] as String?,
+      consoleDiskSha256 = json['consoleDiskSha256'] as String?,
       consoleImage = json['consoleImage'] as String?,
       apiVersion = (json['apiVersion'] as num?)?.toInt() ?? 0,
       provider = json['provider'] as String? ?? '',
@@ -110,6 +115,10 @@ class PluginManifest {
         name.length > 100 ||
         !RegExp(r'^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$').hasMatch(version) ||
         apiVersion != 1 ||
+        ((fonts.isNotEmpty || textures.isNotEmpty) && !supportsCanvas) ||
+        ((consoleDisk == null) != (consoleDiskSha256 == null)) ||
+        (consoleDisk != null && (consoleImage == null || consoleDisk != wasmConsoleDiskName ||
+            !RegExp(r'^[a-f0-9]{64}$').hasMatch(consoleDiskSha256!))) ||
         (consoleImage != null && (runtime != PluginRuntimeKind.wasm ||
             type != PluginType.other || consoleImage != wasmConsoleImageName)) ||
         !safePath(entry) ||
@@ -187,13 +196,40 @@ class PluginManifest {
   factory PluginManifest.decode(String value) =>
       PluginManifest.fromJson(jsonDecode(value) as Map<String, dynamic>);
 
+  /// Font aliases visible to this plugin's canvas pages.
+  final Map<String, String> fonts;
+  final Map<String, String> textures;
+  static Map<String, String> _parseFonts(Object? value) =>
+      _canvasFiles(value, 'font', const ['.ttf', '.otf'], 16);
+  static Map<String, String> _canvasFiles(Object? value, String kind, List<String> extensions, int limit) {
+    if (value == null) return const {};
+    final invalid = FormatException('Invalid plugin $kind declaration');
+    if (value is! Map || value.length > limit) throw invalid;
+    final fonts = <String, String>{};
+    final aliasPattern = RegExp(r'^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$');
+    for (final entry in value.entries) {
+      final alias = entry.key, path = entry.value;
+      if (alias is! String || !aliasPattern.hasMatch(alias) ||
+          path is! String || !safePath(path) ||
+          !extensions.any(path.toLowerCase().endsWith)) {
+        throw invalid;
+      }
+      fonts[alias] = path;
+    }
+    return Map.unmodifiable(fonts);
+  }
+
   final String id, name, version, description, author, entry, provider;
 
   /// 插件类型：`gateway`（接音乐平台）、`theme`（只换皮）、`other`。
   ///
   /// 老清单没有这个字段时按 `gateway` 处理，跟引入它之前的行为一致。
   final PluginType type;
+  bool get isStartupPriority =>
+      type == PluginType.gateway || type == PluginType.theme || appearance;
   final String? consoleImage;
+  final String? consoleDisk;
+  final String? consoleDiskSha256;
   final PluginRuntimeKind runtime;
   bool get supportsCanvas => runtime == PluginRuntimeKind.wasm && capabilities.contains('page_canvas_v1');
   final int apiVersion;
@@ -352,7 +388,11 @@ class PluginManifest {
     'author': author,
     'runtime': runtime.name,
     'entry': entry,
+    if (fonts.isNotEmpty) 'fonts': fonts,
+    if (textures.isNotEmpty) 'textures': textures,
     if (consoleImage != null) 'consoleImage': consoleImage,
+    if (consoleDisk != null) 'consoleDisk': consoleDisk,
+    if (consoleDiskSha256 != null) 'consoleDiskSha256': consoleDiskSha256,
     'apiVersion': apiVersion,
     'provider': provider,
     'type': type.id,

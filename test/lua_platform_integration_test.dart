@@ -744,7 +744,11 @@ void main() {
       // drops the declared platforms down as a menu.
       await tester.tap(find.byType(SettingsChoice<String>));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('本地音乐').last);
+      await tester.tap(find.widgetWithText(MenuItemButton, '本地音乐'));
+      await tester.pumpAndSettle();
+      for (var i = 0; i < 10 && app.activeConnectionKey != 'local:local'; i++) {
+        await tester.pump();
+      }
       await tester.pumpAndSettle();
       expect(app.activeConnectionKey, 'local:local');
       expect(app.signedIn, isTrue);

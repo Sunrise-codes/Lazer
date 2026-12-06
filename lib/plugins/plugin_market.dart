@@ -204,7 +204,7 @@ class PluginMarket extends ChangeNotifier with BuildSafeNotifier {
     if (!_disposed) await refresh();
   }
 
-  Future<Uint8List> _read(Uri uri, int limit, {int? transfer}) async {
+  Future<Uint8List> _read(Uri uri, int? limit, {int? transfer}) async {
     final response = await _client
         .send(http.Request('GET', uri))
         .timeout(const Duration(seconds: 20));
@@ -217,7 +217,7 @@ class PluginMarket extends ChangeNotifier with BuildSafeNotifier {
     if (response.statusCode != 200) {
       throw FormatException('插件源请求失败（HTTP ${response.statusCode}）。');
     }
-    if ((response.contentLength ?? 0) > limit) {
+    if (limit != null && (response.contentLength ?? 0) > limit) {
       throw const FormatException('插件源返回的文件过大。');
     }
     final bytes = BytesBuilder(copy: false);
@@ -231,7 +231,7 @@ class PluginMarket extends ChangeNotifier with BuildSafeNotifier {
         if (_disposed || transfer != null && transfer != _download) {
           throw const _Cancelled();
         }
-        if (bytes.length + chunk.length > limit) {
+        if (limit != null && bytes.length + chunk.length > limit) {
           throw const FormatException('插件源返回的文件过大。');
         }
         bytes.add(chunk);
@@ -312,11 +312,7 @@ class PluginMarket extends ChangeNotifier with BuildSafeNotifier {
     notifyListeners();
     var installed = false;
     try {
-      final bytes = await _read(
-        plugin.download,
-        maxPluginArchiveBytes,
-        transfer: transfer,
-      );
+      final bytes = await _read(plugin.download, null, transfer: transfer);
       // Every market entry carries a sha256 (constructor-enforced); keep the
       // comparison for the bytes actually installed.
       if (sha256.convert(bytes).toString() != plugin.checksum!.toLowerCase()) {

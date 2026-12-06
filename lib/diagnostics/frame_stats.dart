@@ -10,6 +10,59 @@ import '../state/build_safe_notifier.dart';
 import '../theme/font_preferences.dart';
 import '../theme/tokens.dart';
 
+class FrameCadenceSummary {
+  const FrameCadenceSummary({
+    required this.frameCount,
+    required this.averageFps,
+    required this.intervalP50Ms,
+    required this.intervalP95Ms,
+    required this.onePercentLowFps,
+  });
+
+  final int frameCount;
+  final double averageFps;
+  final double intervalP50Ms;
+  final double intervalP95Ms;
+  final double onePercentLowFps;
+}
+
+FrameCadenceSummary summarizeFrameTimings(Iterable<ui.FrameTiming> timings) {
+  final frames = timings.toList(growable: false);
+  final intervals = <int>[
+    for (var index = 1; index < frames.length; index++)
+      frames[index].timestampInMicroseconds(ui.FramePhase.vsyncStart) -
+          frames[index - 1].timestampInMicroseconds(ui.FramePhase.vsyncStart),
+  ]..removeWhere((interval) => interval <= 0);
+  if (intervals.isEmpty) {
+    return FrameCadenceSummary(
+      frameCount: frames.length,
+      averageFps: 0,
+      intervalP50Ms: 0,
+      intervalP95Ms: 0,
+      onePercentLowFps: 0,
+    );
+  }
+
+  final sorted = intervals..sort();
+  double percentile(double fraction) =>
+      sorted[((sorted.length - 1) * fraction).ceil()] / 1000;
+  final slowestCount = math.max(1, (sorted.length * .01).ceil());
+  final slowest = sorted.sublist(sorted.length - slowestCount);
+  final slowestAverageUs =
+      slowest.fold<int>(0, (sum, interval) => sum + interval) / slowest.length;
+  final first = frames.first.timestampInMicroseconds(ui.FramePhase.vsyncStart);
+  final last = frames.last.timestampInMicroseconds(ui.FramePhase.vsyncStart);
+  final span = last - first;
+
+  return FrameCadenceSummary(
+    frameCount: frames.length,
+    averageFps: span <= 0 ? 0 : (frames.length - 1) * 1000000 / span,
+    intervalP50Ms: percentile(.5),
+    intervalP95Ms: percentile(.95),
+    onePercentLowFps: 1000000 / slowestAverageUs,
+  );
+}
+
 /// Rolling frame-time statistics from the engine's own timings callback.
 ///
 /// Vsync timestamps of completed frames reveal cadence gaps; they are not
@@ -75,18 +128,14 @@ class FrameStats extends ChangeNotifier with BuildSafeNotifier {
     return (_frames.length - 1) * 1000000 / span;
   }
 
-  /// Fifth-percentile refresh rate over the rolling window. This exposes
-  /// sustained low-frame behavior that an average FPS can hide.
-  double get lowFps {
-    if (_frames.length < 3) return 0;
-    final List<int> intervals = <int>[
-      for (var i = 1; i < _frames.length; i++)
-        _frames[i].timestampInMicroseconds(ui.FramePhase.vsyncStart) -
-            _frames[i - 1].timestampInMicroseconds(ui.FramePhase.vsyncStart),
-    ]..sort();
-    final int p95 = intervals[((intervals.length - 1) * .95).ceil()];
-    return p95 <= 0 ? 0 : 1000000 / p95;
-  }
+  FrameCadenceSummary get cadence => summarizeFrameTimings(_frames);
+
+  double get frameIntervalP50Ms => cadence.intervalP50Ms;
+  double get frameIntervalP95Ms => cadence.intervalP95Ms;
+  double get onePercentLowFps => cadence.onePercentLowFps;
+
+  /// The average FPS of the slowest one percent of measured frame intervals.
+  double get lowFps => onePercentLowFps;
 
   double get buildMs =>
       _average(ui.FramePhase.buildFinish, ui.FramePhase.buildStart);

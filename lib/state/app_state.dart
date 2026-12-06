@@ -71,6 +71,8 @@ import '../theme/imported_font.dart';
 import '../theme/lazer_theme.dart';
 import '../theme/shape_scale.dart';
 import '../ui/layout_system.dart';
+import '../ui/plugin_canvas_ticker.dart'
+    show kPluginCanvasFpsDefault, normalizePluginCanvasFps;
 import '../plugins/plugin_colors.dart';
 import '../plugins/plugin_native_api.dart';
 import '../plugins/plugin_native_audio_snapshot.dart';
@@ -79,6 +81,13 @@ import '../plugins/plugin_manager.dart';
 import '../plugins/plugin_page_navigation.dart' show PluginPageAddress;
 import '../plugins/plugin_market.dart';
 import '../platform/android_system_ui.dart';
+
+export '../ui/plugin_canvas_ticker.dart'
+    show
+        kPluginCanvasFpsDefault,
+        kPluginCanvasFpsMax,
+        kPluginCanvasFpsMin,
+        normalizePluginCanvasFps;
 
 export '../diagnostics/playback_error.dart'
     show PlaybackFailureEvent, PlaybackRetryKind;
@@ -246,6 +255,15 @@ class AuthOutcome {
 const int kLyricsOverlayMinLines = 1;
 const int kLyricsOverlayMaxLines = 5;
 const int kLyricsOverlayDefaultLines = 3;
+const String kPluginCanvasFpsPreferenceKey = 'lazer_plugin_canvas_fps';
+
+const double kBackgroundFpsMin = 10;
+const double kBackgroundFpsMax = 500;
+
+double _normalizeBackgroundFps(double fps) {
+  if (!fps.isFinite || fps == 0) return 0;
+  return fps.clamp(kBackgroundFpsMin, kBackgroundFpsMax).roundToDouble();
+}
 
 /// Single source of truth: session (real gateway) + playback engine.
 ///
@@ -1074,7 +1092,8 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
   List<MusicGateway> get musicConnections => catalog.connections.connections;
 
   Map<String, String> get musicProviderNames => {
-    for (final source in musicConnections) source.provider.id: source.provider.name,
+    for (final source in musicConnections)
+      source.provider.id: source.provider.name,
   };
 
   /// Signed-in accounts are independent from the selected catalogue source.
@@ -1094,7 +1113,15 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
     }
   }
 
-  Future<void> selectMusicConnection(String key) => _musicPlatforms.select(key);
+  Future<void> selectMusicConnection(String key) async {
+    _resumeAfterRestore = false;
+    final catalogReady = _playbackCatalogReady;
+    if (catalogReady != null && !catalogReady.isCompleted) {
+      await catalogReady.future;
+    }
+    await _musicPlatforms.select(key);
+  }
+
   late final ListenTogetherController listenTogether = ListenTogetherController(
     state: this,
   );
@@ -1484,6 +1511,7 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
   // Zero follows display VSync, without an application-imposed frame cap.
   double browseBackgroundFps = 0;
   double playerBackgroundFps = 0;
+  double pluginCanvasFps = kPluginCanvasFpsDefault;
   AppBackgroundMode playerBackground = AppBackgroundMode.nowPlayingDynamic;
   Color? browseBackgroundColor, playerBackgroundColor;
   String? playerBackgroundImagePath;
@@ -1495,7 +1523,7 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
 
   Future<void> setBackgroundFps(double fps, {bool player = false}) async {
     if (!fps.isFinite) return;
-    final double value = fps == 0 ? 0 : fps.clamp(10, 1000).roundToDouble();
+    final double value = _normalizeBackgroundFps(fps);
     if (player) {
       playerBackgroundFps = value;
     } else {
@@ -1505,6 +1533,16 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
     await (await SharedPreferences.getInstance()).setDouble(
       player ? 'lazer_player_background_fps' : 'lazer_browse_background_fps',
       value,
+    );
+  }
+
+  Future<void> setPluginCanvasFps(double fps) async {
+    if (!fps.isFinite) return;
+    pluginCanvasFps = normalizePluginCanvasFps(fps);
+    notifyListeners();
+    await (await SharedPreferences.getInstance()).setDouble(
+      kPluginCanvasFpsPreferenceKey,
+      pluginCanvasFps,
     );
   }
 
@@ -2068,6 +2106,7 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
   static const String desktopLyricsKey = 'lazer_desktop_lyrics';
   static const String lyricsOverlayLinesKey = 'lazer_lyrics_overlay_lines';
   static const String lyricLineSpacingKey = 'lazer_lyric_line_spacing';
+  static const String tvAutoImmersiveKey = 'lazer_tv_auto_immersive';
   static const String floatingLyricsPositionKey =
       'lazer_floating_lyrics_position';
 
@@ -2076,6 +2115,7 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
   bool desktopLyricsEnabled = false;
   int lyricsOverlayLines = kLyricsOverlayDefaultLines;
   double lyricLineSpacing = kLyricsLineSpacingDefault;
+  bool tvAutoImmersiveEnabled = true;
 
   /// Where the listener last dragged the floating overlay, in window coordinates.
   ///
@@ -2601,6 +2641,16 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
     );
   }
 
+  Future<void> setTvAutoImmersiveEnabled(bool value) async {
+    if (tvAutoImmersiveEnabled == value) return;
+    tvAutoImmersiveEnabled = value;
+    notifyListeners();
+    await (await SharedPreferences.getInstance()).setBool(
+      tvAutoImmersiveKey,
+      value,
+    );
+  }
+
   Future<void> setLyricControlsSeconds(double value) async {
     lyricControlsSeconds = value.clamp(1, 10);
     notifyListeners();
@@ -2873,17 +2923,25 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
   Future<void>? _bootstrapOperation;
   Completer<void>? _playbackQueueReady;
   Completer<void>? _playbackCatalogReady;
+  Future<void>? _remainingPlugins;
 
   /// The startup work that restores the queue before remote media commands run.
   ///
   /// The Android media service can deliver a play command while the Flutter
   /// activity is still being created. This future covers queue and provider
   /// restoration, then leaves the home feed free to load in the background.
-  Future<void> get playbackBootstrapReady {
+  Future<void> get playbackBootstrapReady async {
     final queue = _playbackQueueReady;
     final catalog = _playbackCatalogReady;
-    if (queue == null || catalog == null) return Future<void>.value();
-    return Future.wait<void>(<Future<void>>[queue.future, catalog.future]);
+    if (queue == null || catalog == null) return;
+    await Future.wait<void>([queue.future, catalog.future]);
+    final track = current;
+    final owner = track == null ? null : MusicId.tryParse(track.id);
+    if (owner != null &&
+        track?.localPath == null &&
+        this.catalog.connections.lookup(owner) == null) {
+      await _remainingPlugins;
+    }
   }
 
   /// Restores any persisted gateway session, then loads the home feed.
@@ -2895,15 +2953,6 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
     final Future<void> operation = _bootstrap();
     _bootstrapOperation = operation;
     return operation;
-  }
-
-  /// Authentication can be opened while the shell is still restoring plugins
-  /// and persisted sessions. Wait for that already-started restore before
-  /// changing the active account, otherwise its final selection can put the
-  /// just-authenticated gateway back into the guest state.
-  Future<void> _waitForBootstrapIfStarted() async {
-    final pending = _bootstrapOperation;
-    if (pending != null) await pending;
   }
 
   Future<void>? _startupAppearance;
@@ -2948,13 +2997,15 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
               : AppBackgroundMode.nowPlayingDynamic.name),
     );
     final browseFps = prefs.getDouble('lazer_browse_background_fps') ?? 0;
-    browseBackgroundFps = browseFps.isFinite
-        ? (browseFps == 0 ? 0 : browseFps.clamp(10, 1000))
-        : 0;
+    browseBackgroundFps = _normalizeBackgroundFps(browseFps);
     final playerFps = prefs.getDouble('lazer_player_background_fps') ?? 0;
-    playerBackgroundFps = playerFps.isFinite
-        ? (playerFps == 0 ? 0 : playerFps.clamp(10, 1000))
-        : 0;
+    playerBackgroundFps = _normalizeBackgroundFps(playerFps);
+    final Object? storedStageFps = store.get(kPluginCanvasFpsPreferenceKey);
+    pluginCanvasFps = normalizePluginCanvasFps(
+      storedStageFps is num
+          ? storedStageFps.toDouble()
+          : kPluginCanvasFpsDefault,
+    );
     final browseColor = prefs.getInt('lazer_browse_background_color');
     browseBackgroundColor = browseColor == null ? null : Color(browseColor);
     final playerColor = prefs.getInt('lazer_player_background_color');
@@ -3127,6 +3178,7 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
       // explicit choice (including 自动选择) is never overwritten.
       surface = AppSurface.tv;
     }
+    tvAutoImmersiveEnabled = prefs.getBool(tvAutoImmersiveKey) ?? true;
     dpiScale = normalizeDpiScale(
       prefs.getDouble('lazer_dpi_scale') ?? kDpiScaleDefault,
     );
@@ -3267,6 +3319,7 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
       tvExitAction = TvExitActionLabels.parse(
         prefs.getString('lazer_tv_exit_action'),
       );
+      tvAutoImmersiveEnabled = prefs.getBool(tvAutoImmersiveKey) ?? true;
       hapticIntensity = (prefs.getDouble('lazer_haptic_intensity') ?? 0.5)
           .clamp(0, 1);
       mediaShortcuts = MediaShortcutSettings.decode(
@@ -3346,7 +3399,7 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
       initialQueueActivity,
     );
     final Future<void> restoreCatalog = _restoreCatalogSession();
-    unawaited(_resumeRestoredPlayback(restorePlayback));
+    unawaited(_resumeRestoredPlayback());
     await Future.wait<void>(<Future<void>>[
       localLibrary.load(),
       networkSources.load(),
@@ -3357,7 +3410,6 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
     ]);
     _systemWidgetsReady = true;
     _updateSystemWidget();
-    unawaited(_refreshMissingArtwork());
     AppLog.shared.event('app', 'bootstrap_completed', {
       'elapsed_ms': bootClock.elapsedMilliseconds,
       'queue_length': queueLength,
@@ -3365,7 +3417,9 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
     });
   }
 
-  Future<void> _refreshMissingArtwork() async {
+  Future<void> _refreshMissingArtwork({
+    Iterable<MusicGateway>? gateways,
+  }) async {
     // Start after both playback records and plugin sessions are restored.
     // Keep requests bounded and independent from playback and queue order.
     final restored = <String, Track>{
@@ -3381,6 +3435,10 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
       while (!_presentationDisposed && next < tracks.length) {
         final track = tracks[next++];
         if (MusicId.tryParse(track.id) case final reference?) {
+          if (gateways != null &&
+              !gateways.contains(catalog.connections.lookup(reference))) {
+            continue;
+          }
           await _musicPlatforms.hydrate(track, reference);
         }
       }
@@ -3401,10 +3459,9 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
     if (completer != null && !completer.isCompleted) completer.complete();
   }
 
-  Future<void> _resumeRestoredPlayback(Future<void> restorePlayback) async {
+  Future<void> _resumeRestoredPlayback() async {
     try {
-      await restorePlayback;
-      await (_playbackCatalogReady?.future ?? Future<void>.value());
+      await playbackBootstrapReady;
     } catch (_) {
       return;
     }
@@ -3442,6 +3499,29 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
 
   Future<void> _restoreCatalogSession() async {
     try {
+      await pluginManager.restoreStartupPlugins();
+      if (_presentationDisposed) return;
+      _remainingPlugins = _finishPluginRestore();
+      await _musicPlatforms.restore(initial: true);
+      if (_presentationDisposed) return;
+      final gateways = musicConnections;
+      _completePlaybackCatalogRestore();
+      if (signedIn) unawaited(_playReporter.flush());
+      unawaited(_restoreGatewayArtwork(gateways));
+      await refreshHome();
+    } finally {
+      _completePlaybackCatalogRestore();
+    }
+  }
+
+  Future<void> _restoreGatewayArtwork(List<MusicGateway> gateways) async {
+    await _playbackQueueReady?.future;
+    if (!_presentationDisposed)
+      await _refreshMissingArtwork(gateways: gateways);
+  }
+
+  Future<void> _finishPluginRestore() async {
+    try {
       await pluginManager.restore();
       if (_presentationDisposed) return;
       _showStartupSkin = false;
@@ -3458,16 +3538,19 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
       _startupSkinUnresolved = false;
       if (_presentationDisposed) return;
       notifyListeners();
-      await _musicPlatforms.synchronizePlugins(refresh: false);
+      await _playbackCatalogReady?.future;
       if (_presentationDisposed) return;
-      await _musicPlatforms.restore();
+      final fresh = await _musicPlatforms.restore(initial: false);
       if (_presentationDisposed) return;
-      _completePlaybackCatalogRestore();
-      if (signedIn) unawaited(_playReporter.flush());
-      unawaited(_refreshMissingArtwork());
-      await refreshHome();
-    } finally {
-      _completePlaybackCatalogRestore();
+      if (fresh.isNotEmpty) {
+        notifyListeners();
+        unawaited(_restoreGatewayArtwork(fresh));
+        if (signedIn) unawaited(_playReporter.flush());
+      }
+    } catch (error, stack) {
+      AppLog.shared.record(
+        'startup: could not finish plugin restore: $error\n$stack',
+      );
     }
   }
 
@@ -3573,7 +3656,7 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
 
   Future<AuthOutcome> signInWithCookie(String cookie) async {
     try {
-      await _waitForBootstrapIfStarted();
+      await _playbackCatalogReady?.future;
       final active = catalog.activeGateway;
       if (active is MusicAccountGateway) {
         final expectedActiveKey = activeConnectionKey;
@@ -3601,7 +3684,7 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
     String countryCode = '86',
   }) async {
     try {
-      await _waitForBootstrapIfStarted();
+      await _playbackCatalogReady?.future;
       final active = catalog.activeGateway;
       if (active is MusicAccountGateway) {
         final expectedActiveKey = activeConnectionKey;
@@ -3622,7 +3705,7 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
 
   Future<AuthOutcome> signInWithEmail(String email, String password) async {
     try {
-      await _waitForBootstrapIfStarted();
+      await _playbackCatalogReady?.future;
       final active = catalog.activeGateway;
       if (active is MusicAccountGateway) {
         final expectedActiveKey = activeConnectionKey;
@@ -3669,7 +3752,7 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
     String captcha,
   ) async {
     try {
-      await _waitForBootstrapIfStarted();
+      await _playbackCatalogReady?.future;
       final active = catalog.activeGateway;
       if (active is MusicAccountGateway) {
         final expectedActiveKey = activeConnectionKey;
@@ -3734,7 +3817,7 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
 
   /// Starts a QR session and returns the scan URL, or null on failure.
   Future<String?> beginQrLogin() async {
-    await _waitForBootstrapIfStarted();
+    await _playbackCatalogReady?.future;
     _qrConfirmed = false;
     qrPollError = null;
     qrStartError = null;
@@ -3831,6 +3914,7 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
 
   /// Back to the guest session — stay in the shell, drop the credentials.
   Future<void> signOut({String? connectionKey}) async {
+    await _playbackCatalogReady?.future;
     final selected = connectionKey == null
         ? catalog.activeGateway
         : musicConnections.firstWhere(
@@ -3846,7 +3930,8 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
 
   List<MusicGateway> get searchSources => [
     for (final source in musicConnections)
-      if (source is LocalMusicGateway || source.supports(MusicCapability.search))
+      if (source is LocalMusicGateway ||
+          source.supports(MusicCapability.search))
         source,
   ];
 
@@ -3917,7 +4002,11 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
     }
     final String trimmed = name.trim();
     if (trimmed.isEmpty) throw ArgumentError('name cannot be blank.');
-    return _musicPlatforms.createPlaylist(catalog.activeGateway, trimmed, privacy);
+    return _musicPlatforms.createPlaylist(
+      catalog.activeGateway,
+      trimmed,
+      privacy,
+    );
   }
 
   /// The cloud destination follows the song being added, including search hits
@@ -3938,7 +4027,8 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
       if (identical(catalog.activeGateway, gateway) &&
           gateway.cacheNamespace == namespace) {
         if (collectionsError != null &&
-            collections.liked == null && collections.created.isEmpty) {
+            collections.liked == null &&
+            collections.created.isEmpty) {
           throw StateError(collectionsError!);
         }
         return collections;
@@ -3969,7 +4059,8 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
     return _musicPlatforms.createPlaylist(gateway, trimmed, privacy);
   }
 
-  List<Playlist> get crossPlatformPlaylists => catalog.devicePlaylists.playlists;
+  List<Playlist> get crossPlatformPlaylists =>
+      catalog.devicePlaylists.playlists;
   (UserCollections, List<Playlist>)? _libraryPlaylistSources;
   List<Playlist> _libraryPlaylists = const [];
   List<Playlist> get libraryPlaylists {
@@ -4587,7 +4678,8 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
   bool _hasRemotePlaybackSource(String key) {
     final id = MusicId.tryParse(key);
     if (id == null) return networkSources.canResolveTrackId(key);
-    return id.kind == MusicEntityKind.song && catalog.connections.lookup(id) != null;
+    return id.kind == MusicEntityKind.song &&
+        catalog.connections.lookup(id) != null;
   }
 
   /// Device history keeps its metadata and listening order across catalogs.
@@ -4598,9 +4690,11 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
       final file = files[track.id];
       if (file == null && !_hasRemotePlaybackSource(track.id)) continue;
       final path = file?.localPath;
-      recent.add(path == track.localPath
-          ? track
-          : track.copyWith(localPath: path, clearLocalPath: path == null));
+      recent.add(
+        path == track.localPath
+            ? track
+            : track.copyWith(localPath: path, clearLocalPath: path == null),
+      );
     }
     return List.unmodifiable(recent);
   }

@@ -99,7 +99,12 @@ class PluginEndpoint {
           request.headers.set(name, entry.value as String);
         }
       }
-      if (bytes != null) request.add(bytes);
+      if (bytes != null) {
+        // The full body is buffered. Use its actual byte length so endpoints
+        // expecting a fixed-length request receive the same framing as IOClient.
+        request.contentLength = bytes.length;
+        request.add(bytes);
+      }
       final response = await request.close();
       final out = BytesBuilder(copy: false);
       await for (final chunk in response) {

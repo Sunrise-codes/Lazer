@@ -28,6 +28,26 @@ List<ui.FrameTiming> _frames({
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('summarizes frame cadence with p50, p95 and 1% low', () {
+    final timings = <ui.FrameTiming>[
+      for (var index = 0; index < 100; index++)
+        ui.FrameTiming(
+          vsyncStart: index == 99 ? 1000000 : index * 10000,
+          buildStart: index * 10000,
+          buildFinish: index * 10000 + 1000,
+          rasterStart: index * 10000 + 1000,
+          rasterFinish: index * 10000 + 2000,
+          rasterFinishWallTime: index * 10000 + 2000,
+        ),
+    ];
+    final summary = summarizeFrameTimings(timings);
+
+    expect(summary.frameCount, 100);
+    expect(summary.intervalP50Ms, 10);
+    expect(summary.intervalP95Ms, 10);
+    expect(summary.onePercentLowFps, closeTo(50, .01));
+  });
+
   for (final refreshRate in [30.0, 60.0, 90.0, 120.0, 144.0, 240.0]) {
     test('$refreshRate Hz has its own frame budget and healthy cadence', () {
       final stats = FrameStats.forTesting(

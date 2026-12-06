@@ -1,0 +1,1011 @@
+import 'dart:convert';
+import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
+import 'package:flutter/rendering.dart';
+import 'package:flutter/scheduler.dart';
+
+import '../plugins/plugin_package.dart' show canvasTexturePixels;
+import 'plugin_canvas_pixels.dart';
+
+part 'plugin_canvas_geometry.dart';
+
+/// One native-resolution texture per package file, including shared aliases.
+class PluginCanvasTextures {
+  final images = <String, ui.Image>{};
+  final _inline = <String>{};
+  int _epoch = 0;
+  static const _png = 'data:image/png;base64,';
+
+  /// Decode a page's generated glyph masks before publishing its next frame.
+  Future<void> prepareGlyphs(Object? layers) async {
+    final epoch = ++_epoch;
+    final keep = <String>{};
+    if (layers is List) {
+      for (final layer in layers.take(512).whereType<List>()) {
+        if (layer.length != 4 || layer[0] != 'glyphs') continue;
+        final source = layer[1];
+        if (source is String && source.startsWith(_png)) keep.add(source);
+      }
+    }
+    if (keep.length > 16) throw const FormatException('Too many glyph images');
+    final fresh = <String, ui.Image>{};
+    var totalPixels = 0;
+    try {
+      for (final source in keep) {
+        final existing = images[source];
+        if (source.length > 256 * 1024) {
+          throw const FormatException('Glyph image too large');
+        }
+        final bytes = existing == null
+            ? base64Decode(source.substring(_png.length))
+            : null;
+        totalPixels += bytes == null
+            ? existing!.width * existing.height
+            : canvasTexturePixels(bytes);
+        if (totalPixels > 2 * 1024 * 1024) {
+          throw const FormatException('Glyph images too large');
+        }
+        if (bytes != null) {
+          final codec = await ui.instantiateImageCodec(bytes);
+          try {
+            fresh[source] = (await codec.getNextFrame()).image;
+          } finally {
+            codec.dispose();
+          }
+          if (epoch != _epoch) return;
+        }
+      }
+      final retired = [
+        for (final key in _inline.difference(keep)) images.remove(key)!,
+      ];
+      images.addAll(fresh);
+      fresh.clear();
+      _inline
+        ..clear()
+        ..addAll(keep);
+      if (retired.isNotEmpty) {
+        SchedulerBinding.instance.addPostFrameCallback((_) {
+          for (final image in retired) {
+            image.dispose();
+          }
+        });
+      }
+    } finally {
+      for (final image in fresh.values) {
+        image.dispose();
+      }
+    }
+  }
+
+  Future<void> load(Map<String, Uint8List> files) async {
+    final decoded = Map<Uint8List, ui.Image>.identity();
+    try {
+      for (final entry in files.entries) {
+        var image = decoded[entry.value];
+        if (image == null) {
+          final codec = await ui.instantiateImageCodec(entry.value);
+          try {
+            image = (await codec.getNextFrame()).image;
+            decoded[entry.value] = image;
+          } finally {
+            codec.dispose();
+          }
+        }
+        images[entry.key] = image;
+      }
+    } catch (_) {
+      dispose();
+      rethrow;
+    }
+  }
+
+  void dispose() {
+    _epoch++;
+    _inline.clear();
+    for (final image in images.values.toSet()) {
+      image.dispose();
+    }
+    images.clear();
+  }
+}
+
+class PluginRingPainter extends CustomPainter {
+  const PluginRingPainter({
+    required this.center,
+    required this.radius,
+    required this.stroke,
+    required this.color,
+    required this.segments,
+    required this.feather,
+    required this.blend,
+  });
+  final Offset center;
+  final double radius, stroke, feather;
+  final int color, segments;
+  final BlendMode blend;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    // A mitered outline has the requested width at the midpoint of each edge.
+    final miter = 1 / math.cos(math.pi / segments);
+    final half = stroke / 2 * miter;
+    final radii = [
+      if (feather > 0) radius - half - feather * miter,
+      radius - half,
+      radius + half,
+      if (feather > 0) radius + half + feather * miter,
+    ];
+    final stride = radii.length;
+    final vertices = Float32List(segments * stride * 2);
+    final colors = Int32List(segments * stride);
+    final indices = <int>[];
+    for (int i = 0; i < segments; i++) {
+      final angle = 2 * math.pi * i / segments;
+      final x = math.cos(angle), y = math.sin(angle);
+      for (int k = 0; k < stride; k++) {
+        final a = stride * i + k;
+        final r = math.max(0, radii[k]);
+        vertices[2 * a] = center.dx + x * r;
+        vertices[2 * a + 1] = center.dy + y * r;
+        colors[a] = feather > 0 && (k == 0 || k == stride - 1)
+            ? color & 0xffffff
+            : color;
+        if (k + 1 == stride) continue;
+        final b = ((i + 1) % segments) * stride + k;
+        indices.addAll([a, a + 1, b + 1, a, b + 1, b]);
+      }
+    }
+    final mesh = ui.Vertices.raw(
+      ui.VertexMode.triangles,
+      vertices,
+      colors: colors,
+      indices: Uint16List.fromList(indices),
+    );
+    canvas.drawVertices(
+      mesh,
+      BlendMode.dst,
+      Paint()
+        ..isAntiAlias = false
+        ..blendMode = blend,
+    );
+    mesh.dispose();
+  }
+
+  @override
+  bool shouldRepaint(PluginRingPainter old) =>
+      old.center != center ||
+      old.radius != radius ||
+      old.stroke != stroke ||
+      old.color != color ||
+      old.segments != segments ||
+      old.feather != feather ||
+      old.blend != blend;
+}
+
+class PluginSampledRingPainter extends PluginSamplePainter {
+  PluginSampledRingPainter(this.ring, this.scale, this.grid, this.program);
+  final PluginRingPainter ring;
+  final double scale, grid;
+  final ui.FragmentProgram program;
+
+  @override
+  Rect deviceBounds(Size size) => Rect.fromCircle(
+    center: ring.center * scale,
+    radius:
+        (ring.radius +
+            (ring.stroke / 2 + 2 * ring.feather) /
+                math.cos(math.pi / ring.segments)) *
+        scale,
+  );
+
+  @override
+  void paintSamples(Canvas canvas, Size size, {required bool interleaved}) {
+    beginDraw();
+    final center = ring.center * scale;
+    final count = ring.segments;
+    final radius = _f32(ring.radius * scale);
+    final feather = _f32(ring.feather * scale);
+    final solid = _f32(ring.stroke * scale), half = _f32(solid * .5);
+    final lineWidth = _f32(solid + feather);
+    final integral =
+        (feather - 1).abs() < .0001 &&
+        (lineWidth - lineWidth.round()).abs() < .00001;
+    final outer = integral ? lineWidth.round() * .5 + 1 : _f32(half + feather);
+    final distance = [-outer, -half, half, outer];
+    final lastAngle = _f32(_f32(_f32(math.pi) * 2 * (count - 1)) / count);
+    final axis = <Offset>[];
+    for (var i = 0; i < count; i++) {
+      final angle = _f32(lastAngle * _f32(i / (count - 1)));
+      final direction = _point32(Offset(math.cos(angle), math.sin(angle)));
+      axis.add(_point32(center + _point32(direction * radius)));
+    }
+    final normals = <Offset>[];
+    for (var i = 0; i < count; i++) {
+      final d = _point32(axis[(i + 1) % count] - axis[i]);
+      final length = _f32(
+        math.sqrt(_f32(_f32(d.dx * d.dx) + _f32(d.dy * d.dy))),
+      );
+      normals.add(
+        length == 0
+            ? Offset.zero
+            : _point32(Offset(d.dy, -d.dx) * _f32(1 / length)),
+      );
+    }
+    final viewport = Size(_f32(size.width * scale), _f32(size.height * scale));
+    double project(double value, double extent, double sign) {
+      final clip = _f32(_f32(value * _f32(sign * 2 / extent)) - sign);
+      final screen = _f32(_f32(clip * (extent * .5)) + extent * .5);
+      return sign > 0 ? screen : _f32(extent - screen);
+    }
+
+    final vertices = <List<Offset>>[];
+    for (var i = 0; i < count; i++) {
+      final m = _point32(
+        _point32(normals[(i + count - 1) % count] + normals[i]) * .5,
+      );
+      final squared = _f32(_f32(m.dx * m.dx) + _f32(m.dy * m.dy));
+      final join = squared > 0 ? _point32(m * _f32(1 / squared)) : m;
+      final crossSection = <Offset>[];
+      for (final offset in distance) {
+        final point = _point32(axis[i] + _point32(join * offset));
+        crossSection.add(
+          Offset(
+            project(point.dx, viewport.width, 1),
+            project(point.dy, viewport.height, -1),
+          ),
+        );
+      }
+      vertices.add(crossSection);
+    }
+    final tint = Color(ring.color);
+    final profile = integral ? lineWidth.round() + 2.0 : 0.0;
+    for (var i = 0; i < count; i++) {
+      final from = vertices[i], to = vertices[(i + 1) % count];
+      final bounds = Rect.fromPoints(
+        from.first,
+        to.first,
+      ).expandToInclude(Rect.fromPoints(from.last, to.last)).inflate(1);
+      final logical = Rect.fromLTRB(
+        bounds.left / scale,
+        bounds.top / scale,
+        bounds.right / scale,
+        bounds.bottom / scale,
+      ).intersect(Offset.zero & size);
+      if (logical.isEmpty) continue;
+      final uniforms = <double>[
+        tint.r,
+        tint.g,
+        tint.b,
+        tint.a,
+        interleaved ? -scale : scale,
+        profile,
+      ];
+      void strip(int a, int b, double low, double high) {
+        _ringTriangle(
+          uniforms,
+          to[a],
+          from[a],
+          from[b],
+          low,
+          low,
+          high,
+          viewport,
+          grid / scale,
+        );
+        _ringTriangle(
+          uniforms,
+          from[b],
+          to[b],
+          to[a],
+          high,
+          high,
+          low,
+          viewport,
+          grid / scale,
+        );
+      }
+
+      if (integral) {
+        strip(3, 0, 0, profile);
+      } else {
+        strip(2, 1, 1, 1);
+        strip(2, 3, 1, 0);
+        strip(1, 0, 1, 0);
+      }
+      final shader = program.fragmentShader();
+      for (var j = 0; j < uniforms.length; j++) {
+        shader.setFloat(j, uniforms[j]);
+      }
+      canvas.drawRect(
+        logical,
+        Paint()
+          ..isAntiAlias = false
+          ..blendMode = ring.blend
+          ..shader = shader,
+      );
+      finishDraw(shader);
+    }
+  }
+
+  @override
+  bool shouldRepaint(PluginSampledRingPainter old) =>
+      ring.shouldRepaint(old.ring) ||
+      grid != old.grid ||
+      scale != old.scale ||
+      program != old.program;
+}
+
+class PluginSpriteTileLayout {
+  const PluginSpriteTileLayout(
+    this.width,
+    this.height,
+    this.edge,
+    this.indexRows,
+  );
+  final int width, height, edge, indexRows;
+
+  static PluginSpriteTileLayout? parse(Object? value, ui.Image atlas) {
+    if (value is! List ||
+        value.length != 3 ||
+        !value.every((v) => v is int && v > 0 && v <= 4096)) {
+      return null;
+    }
+    final w = value[0] as int, h = value[1] as int, s = value[2] as int;
+    if (s > 64 || atlas.width % (s + 1) != 0) return null;
+    final tiles = ((w + s - 1) ~/ s) * ((h + s - 1) ~/ s);
+    final rows = (tiles + atlas.width - 1) ~/ atlas.width;
+    final stride = s + 1 + (s + 3) ~/ 3;
+    if (rows >= atlas.height || (atlas.height - rows) % stride != 0) {
+      return null;
+    }
+    return PluginSpriteTileLayout(w, h, s, rows);
+  }
+}
+
+/// Pixel-space atlas coordinates, clockwise screen vertices starting at the
+/// upper left. Two triangles use the same diagonal throughout the draw list.
+class PluginSpritePainter extends PluginSamplePainter {
+  PluginSpritePainter(
+    this.image,
+    this.quads,
+    this.blend, [
+    this.grid = 0,
+    this.planeHeight,
+    this.program,
+    this.tiles,
+    this.coverageScale = 0,
+    this.sampleQuads = false,
+    this.topLeftDiagonal = false,
+  ]);
+  final ui.Image image;
+  final List quads;
+  final BlendMode blend;
+  final double grid;
+  final int? planeHeight;
+  final ui.FragmentProgram? program;
+  final PluginSpriteTileLayout? tiles;
+  final double coverageScale;
+  final bool sampleQuads;
+  final bool topLeftDiagonal;
+  static final _identity = Matrix4.identity().storage;
+
+  bool get isSampled => sampleQuads && coverageScale > 0 && program != null;
+
+  @override
+  Rect? deviceBounds(Size size) {
+    Rect? bounds;
+    for (final q in quads.take(2048).whereType<List>()) {
+      if (q.length < 12 ||
+          !q
+              .skip(4)
+              .take(8)
+              .every((v) => v is num && v.isFinite && v.abs() <= 65536)) {
+        continue;
+      }
+      if (q.length == 17 && q.skip(13).any((w) => w is num && w <= 0)) {
+        return Rect.fromLTWH(
+          0,
+          0,
+          size.width * coverageScale,
+          size.height * coverageScale,
+        );
+      }
+      double coord(int i) => (q[i] as num).toDouble() * coverageScale;
+      final rect = Rect.fromLTRB(
+        math.min(math.min(coord(4), coord(6)), math.min(coord(8), coord(10))),
+        math.min(math.min(coord(5), coord(7)), math.min(coord(9), coord(11))),
+        math.max(math.max(coord(4), coord(6)), math.max(coord(8), coord(10))),
+        math.max(math.max(coord(5), coord(7)), math.max(coord(9), coord(11))),
+      );
+      if (!rect.isEmpty) bounds = bounds?.expandToInclude(rect) ?? rect;
+    }
+    return bounds;
+  }
+
+  @override
+  void paintSamples(Canvas canvas, Size size, {required bool interleaved}) {
+    beginDraw();
+    final positions = <double>[], uv = <double>[];
+    final colors = <int>[], indices = <int>[];
+    final width = (tiles?.width ?? image.width).toDouble();
+    final height = (tiles?.height ?? planeHeight ?? image.height).toDouble();
+    const white = (1.0, 1.0, 1.0, 1.0);
+    var tint = white;
+    final variants = <(double, double, double, double), ui.FragmentShader>{};
+    ui.FragmentShader configureShader(
+      (double, double, double, double) color, [
+      List<double> geometry = const [0.0],
+    ]) {
+      final packed = program!.fragmentShader();
+      final values = [
+        image.width.toDouble(),
+        image.height.toDouble(),
+        height,
+        width,
+        (tiles?.edge ?? 0).toDouble(),
+        (tiles?.indexRows ?? 0).toDouble(),
+        color.$1,
+        color.$2,
+        color.$3,
+        color.$4,
+        ...geometry,
+      ];
+      for (var i = 0; i < values.length; i++) {
+        packed.setFloat(i, values[i]);
+      }
+      packed.setImageSampler(0, image, filterQuality: FilterQuality.low);
+      return packed;
+    }
+
+    ui.FragmentShader? packedShader() {
+      if (program == null) return null;
+      return variants.putIfAbsent(tint, () => configureShader(tint));
+    }
+
+    ui.ImageShader? shader;
+    void flush() {
+      if (indices.isEmpty) return;
+      final geometry = ui.Vertices.raw(
+        ui.VertexMode.triangles,
+        Float32List.fromList(positions),
+        textureCoordinates: Float32List.fromList(uv),
+        colors: Int32List.fromList(colors),
+        indices: Uint16List.fromList(indices),
+      );
+      final atlas =
+          packedShader() ??
+          (shader ??= ui.ImageShader(
+            image,
+            TileMode.clamp,
+            TileMode.clamp,
+            _identity,
+            filterQuality: FilterQuality.low,
+          ));
+      canvas.drawVertices(
+        geometry,
+        BlendMode.modulate,
+        Paint()
+          ..shader = atlas
+          ..blendMode = blend
+          ..isAntiAlias = false,
+      );
+      geometry.dispose();
+      indices.clear();
+      positions.clear();
+      uv.clear();
+      colors.clear();
+    }
+
+    for (final q in quads.take(2048)) {
+      if (q is! List ||
+          (q.length != 12 &&
+              q.length != 13 &&
+              q.length != 17 &&
+              !(q.length == 18 && (q[13] == 'crop' || q[13] == 'trim'))) ||
+          !q
+              .take(12)
+              .every((n) => n is num && n.isFinite && n.abs() <= 65536)) {
+        continue;
+      }
+      final u = q[0].toDouble() as double, v = q[1].toDouble() as double;
+      final r = u + q[2], b = v + q[3];
+      if (u < 0 ||
+          v < 0 ||
+          r < 0 ||
+          b < 0 ||
+          u > width ||
+          r > width ||
+          v > height ||
+          b > height) {
+        continue;
+      }
+      var nextTint = white;
+      int? packedTint;
+      if (q.length >= 13 && q[12] is List) {
+        final rgba = q[12] as List;
+        if (rgba.length != 4 ||
+            !rgba.every((c) => c is num && c.isFinite && c >= 0 && c <= 1)) {
+          continue;
+        }
+        if (program == null) {
+          if (!PluginCanvasPixels.useGpuFastPath) continue;
+          packedTint =
+              ((rgba[3] * 255).round() << 24) |
+              ((rgba[0] * 255).round() << 16) |
+              ((rgba[1] * 255).round() << 8) |
+              (rgba[2] * 255).round();
+        } else {
+          nextTint = (
+            rgba[0].toDouble() as double,
+            rgba[1].toDouble() as double,
+            rgba[2].toDouble() as double,
+            rgba[3].toDouble() as double,
+          );
+        }
+      }
+      if (tint != nextTint || colors.length > 65536 - 36) {
+        flush();
+        tint = nextTint;
+      }
+      final first = colors.length;
+      final color = q.length >= 13 && q[12] is int
+          ? q[12] as int
+          : packedTint ?? 0xffffffff;
+      if (q.length == 17) {
+        if (!q
+                .skip(13)
+                .every(
+                  (n) =>
+                      n is num &&
+                      n.isFinite &&
+                      n.abs() >= 0.00001 &&
+                      n.abs() <= 10000,
+                ) ||
+            q[2] <= 0 ||
+            q[3] <= 0) {
+          continue;
+        }
+      }
+      if (q.length == 17 &&
+          (!sampleQuads || coverageScale <= 0 || program == null) &&
+          !PluginCanvasPixels.useGpuFastPath) {
+        flush();
+        final w0 = 1.0 / q[13], w1 = 1.0 / q[14], w3 = 1.0 / q[16];
+        final x = q[4] * w0, y = q[5] * w0;
+        final matrix = Float64List.fromList([
+          q[6] * w1 - x,
+          q[7] * w1 - y,
+          0,
+          w1 - w0,
+          q[10] * w3 - x,
+          q[11] * w3 - y,
+          0,
+          w3 - w0,
+          0,
+          0,
+          1,
+          0,
+          x,
+          y,
+          0,
+          w0,
+        ]);
+        canvas.save();
+        canvas.transform(matrix);
+        final paint = Paint()
+          ..filterQuality = FilterQuality.low
+          ..isAntiAlias = false
+          ..blendMode = blend
+          ..colorFilter = ColorFilter.mode(Color(color), BlendMode.modulate);
+        final source = Rect.fromLTRB(u, v, r, b);
+        final packed = packedShader();
+        if (packed == null) {
+          canvas.drawImageRect(
+            image,
+            source,
+            const Rect.fromLTWH(0, 0, 1, 1),
+            paint,
+          );
+        } else {
+          canvas.scale(1 / source.width, 1 / source.height);
+          canvas.translate(-u, -v);
+          canvas.drawRect(source, paint..shader = packed);
+        }
+        canvas.restore();
+        continue;
+      }
+      final clipToViewport =
+          sampleQuads &&
+          grid > 0 &&
+          coverageScale > 0 &&
+          q.length != 18 &&
+          (q.length != 17 || q.skip(13).every((w) => w > 0)) &&
+          [4, 6, 8, 10].any(
+            (i) =>
+                q[i] < 0 ||
+                q[i] > size.width ||
+                q[i + 1] < 0 ||
+                q[i + 1] > size.height,
+          );
+      double point(int i) {
+        final value = (q[i] as num).toDouble();
+        if (grid <= 0 || clipToViewport || q.length == 17 && sampleQuads) {
+          return value;
+        }
+        if (sampleQuads && coverageScale > 0) {
+          // The viewport produces float32 device coordinates before the
+          // rasterizer snaps shared edges to the physical subpixel grid.
+          final device = _f32(value * coverageScale);
+          return _snapCoordinate(device, grid / coverageScale) / coverageScale;
+        }
+        return (value * grid).round() / grid;
+      }
+
+      final trim = q.length == 18 && q[13] == 'trim' && sampleQuads;
+      if (q.length == 18 &&
+          (!q
+                  .skip(14)
+                  .every(
+                    (v) => v is num && v.isFinite && (trim || v >= 0 && v <= 1),
+                  ) ||
+              q[14] >= q[16] ||
+              q[15] >= q[17])) {
+        continue;
+      }
+      if (sampleQuads && coverageScale > 0 && program != null) {
+        flush();
+        final tl = Offset(point(4), point(5)), tr = Offset(point(6), point(7));
+        final br = Offset(point(8), point(9)),
+            bl = Offset(point(10), point(11));
+        final List<Offset> corners;
+        if (q.length == 18 && !trim) {
+          Offset at(double x, double y) => x >= y
+              ? tl + (tr - tl) * x + (br - tr) * y
+              : tl + (br - bl) * x + (bl - tl) * y;
+          final l = q[14].toDouble() as double, t = q[15].toDouble() as double;
+          final r = q[16].toDouble() as double, b = q[17].toDouble() as double;
+          corners = [at(l, t), at(r, t), at(r, b), at(l, b)];
+        } else {
+          corners = [tl, tr, br, bl];
+        }
+        final viewport = Offset.zero & size;
+        if (q.length == 17 && q.skip(13).every((w) => w < 0)) continue;
+        final crossesCamera = q.length == 17 && q.skip(13).any((w) => w < 0);
+        final bounds = crossesCamera
+            ? viewport
+            : Rect.fromLTRB(
+                corners.map((v) => v.dx).reduce(math.min),
+                corners.map((v) => v.dy).reduce(math.min),
+                corners.map((v) => v.dx).reduce(math.max),
+                corners.map((v) => v.dy).reduce(math.max),
+              ).inflate(1 / coverageScale).intersect(viewport);
+        if (bounds.isEmpty) continue;
+        final rgba = Color(color);
+        final spanU = trim ? (r - u) / (q[16] - q[14]) : r - u;
+        final spanV = trim ? (b - v) / (q[17] - q[15]) : b - v;
+        final channels = [
+          _f32(tint.$1 * rgba.r),
+          _f32(tint.$2 * rgba.g),
+          _f32(tint.$3 * rgba.b),
+          _f32(tint.$4 * rgba.a),
+        ];
+        final startU = _f32(trim ? u - q[14] * spanU : u);
+        final startV = _f32(trim ? v - q[15] * spanV : v);
+        final uv = [
+          for (final corner in const [
+            Offset.zero,
+            Offset(1, 0),
+            Offset(1, 1),
+            Offset(0, 1),
+          ])
+            trim
+                ? corner
+                : Offset(
+                    _f32(_f32(startU + corner.dx * _f32(spanU)) / width),
+                    _f32(_f32(startV + corner.dy * _f32(spanV)) / height),
+                  ),
+        ];
+        final weights = q.length == 17
+            ? [for (final w in q.skip(13)) _f32((w as num).toDouble())]
+            : const [1.0, 1.0, 1.0, 1.0];
+        final viewportSize = Size(
+          _f32(size.width * coverageScale),
+          _f32(size.height * coverageScale),
+        );
+        final cameraQuad = crossesCamera && grid > 0
+            ? [
+                for (var i = 0; i < corners.length; i++)
+                  _clipPoint(corners[i], weights[i], size),
+              ]
+            : null;
+        final clipGrid = clipToViewport || cameraQuad != null
+            ? _f32(grid / coverageScale)
+            : 0.0;
+        final vertices = [
+          for (int i = 0; i < corners.length; i++)
+            if (q.length == 17)
+              _nearestEven(
+                _projectToViewport(
+                  cameraQuad?[i] ?? _clipPoint(corners[i], weights[i], size),
+                  viewportSize,
+                ),
+                clipGrid > 0 ? 0 : grid / coverageScale,
+              )
+            else
+              _point32(corners[i] * coverageScale),
+        ];
+        final screenRectangle =
+            topLeftDiagonal &&
+            q.length != 17 &&
+            vertices[0].dx < vertices[2].dx &&
+            vertices[0].dy < vertices[2].dy &&
+            vertices[0].dx == vertices[3].dx &&
+            vertices[0].dy == vertices[1].dy &&
+            vertices[2].dx == vertices[1].dx &&
+            vertices[2].dy == vertices[3].dy;
+        final geometry = <double>[
+          interleaved ? -coverageScale : coverageScale,
+          startU,
+          startV,
+          spanU,
+          spanV,
+          if (trim) ...[u, v, r, b] else ...const [0.0, 0.0, 0.0, 0.0],
+        ];
+        for (final indices
+            in topLeftDiagonal
+                ? const [
+                    [0, 1, 2],
+                    [0, 2, 3],
+                  ]
+                : const [
+                    [1, 2, 3],
+                    [1, 3, 0],
+                  ]) {
+          _spriteTriangle(
+            geometry,
+            indices,
+            vertices,
+            uv,
+            weights,
+            channels,
+            viewportSize,
+            clipGrid,
+            screenRectangle: screenRectangle,
+            cameraQuad: cameraQuad,
+          );
+        }
+        final sampled = configureShader((
+          channels[0],
+          channels[1],
+          channels[2],
+          channels[3],
+        ), geometry);
+        canvas.drawRect(
+          bounds,
+          Paint()
+            ..shader = sampled
+            ..blendMode = blend
+            ..isAntiAlias = false,
+        );
+        finishDraw(sampled);
+        continue;
+      }
+      if (coverageScale > 0 &&
+          q[4] == q[10] &&
+          q[6] == q[8] &&
+          q[5] == q[7] &&
+          q[9] == q[11] &&
+          q[6] > q[4] &&
+          q[9] > q[5]) {
+        final full = Rect.fromLTRB(point(4), point(5), point(6), point(9));
+        final cropped = q.length == 18
+            ? Rect.fromLTRB(
+                full.left + full.width * q[14],
+                full.top + full.height * q[15],
+                full.left + full.width * q[16],
+                full.top + full.height * q[17],
+              )
+            : full;
+        final target = Rect.fromLTRB(
+          cropped.left * coverageScale,
+          cropped.top * coverageScale,
+          cropped.right * coverageScale,
+          cropped.bottom * coverageScale,
+        );
+        if (target.isEmpty) continue;
+        // Only the first and last physical pixels on each axis can have
+        // partial coverage. Keep the centre and all eight edge bands batched.
+        List<int> bands(double a, double b) =>
+            {a.floor(), a.ceil(), b.floor(), b.ceil()}.toList()..sort();
+        final xs = bands(target.left, target.right),
+            ys = bands(target.top, target.bottom);
+        for (var j = 1; j < ys.length; j++) {
+          for (var i = 1; i < xs.length; i++) {
+            final l = xs[i - 1], t = ys[j - 1], right = xs[i], bottom = ys[j];
+            var hits = 0;
+            for (final (sx, sy) in const [
+              (0.375, 0.875),
+              (0.875, 0.625),
+              (0.125, 0.375),
+              (0.625, 0.125),
+            ]) {
+              if (l + sx >= target.left &&
+                  l + sx < target.right &&
+                  t + sy > target.top &&
+                  t + sy <= target.bottom) {
+                hits++;
+              }
+            }
+            if (hits == 0) continue;
+            final tint =
+                color & 0xffffff | (((color >>> 24) * hits / 4).round() << 24);
+            final k = colors.length;
+            for (final (px, py) in [
+              (l, t),
+              (right, t),
+              (right, bottom),
+              (l, bottom),
+            ]) {
+              positions.addAll([px / coverageScale, py / coverageScale]);
+              uv.addAll([
+                u + (px - target.left) * (r - u) / target.width,
+                v + (py - target.top) * (b - v) / target.height,
+              ]);
+              colors.add(tint);
+            }
+            indices.addAll([k + 1, k + 2, k + 3, k + 1, k + 3, k]);
+          }
+        }
+        continue;
+      }
+      if (q.length == 17 && PluginCanvasPixels.useGpuFastPath) {
+        for (var i = 0; i < 4; i++) {
+          final weight = (q[13 + i] as num).toDouble();
+          positions.add(point(4 + i * 2) / weight);
+          positions.add(point(5 + i * 2) / weight);
+        }
+      } else if (q.length == 18) {
+        final l = q[14] as num,
+            t = q[15] as num,
+            r = q[16] as num,
+            b = q[17] as num;
+        final tl = Offset(point(4), point(5)),
+            tr = Offset(point(6), point(7)),
+            br = Offset(point(8), point(9)),
+            bl = Offset(point(10), point(11));
+        Offset at(num x, num y) => x >= y
+            ? tl + (tr - tl) * x.toDouble() + (br - tr) * y.toDouble()
+            : tl + (br - bl) * x.toDouble() + (bl - tl) * y.toDouble();
+        for (final p in [at(l, t), at(r, t), at(r, b), at(l, b)]) {
+          positions.addAll([p.dx, p.dy]);
+        }
+      } else {
+        for (var i = 4; i < 12; i++) {
+          positions.add(point(i));
+        }
+      }
+      colors.addAll([color, color, color, color]);
+      uv.addAll([u, v, r, v, r, b, u, b]);
+      indices.addAll([
+        first + 1,
+        first + 2,
+        first + 3,
+        first + 1,
+        first + 3,
+        first,
+      ]);
+    }
+    flush();
+    shader?.dispose();
+    variants.values.forEach(finishDraw);
+  }
+
+  @override
+  bool shouldRepaint(PluginSpritePainter old) =>
+      old.image != image ||
+      old.quads != quads ||
+      old.blend != blend ||
+      old.grid != grid ||
+      old.planeHeight != planeHeight ||
+      old.coverageScale != coverageScale ||
+      old.sampleQuads != sampleQuads ||
+      old.topLeftDiagonal != topLeftDiagonal ||
+      old.tiles?.width != tiles?.width ||
+      old.tiles?.height != tiles?.height ||
+      old.tiles?.edge != tiles?.edge ||
+      old.program != program;
+}
+
+class PluginSpriteBatchPainter extends PluginSamplePainter {
+  PluginSpriteBatchPainter(Iterable<PluginSpritePainter> source)
+    : painters = _coalesce(source);
+
+  final List<PluginSpritePainter> painters;
+
+  static List<PluginSpritePainter> _coalesce(
+    Iterable<PluginSpritePainter> source,
+  ) {
+    final result = <PluginSpritePainter>[];
+    for (final painter in source) {
+      final previous = result.isEmpty ? null : result.last;
+      if (previous != null &&
+          previous._canMerge(painter) &&
+          previous.quads.length + painter.quads.length <= 2048) {
+        result[result.length - 1] = previous._withQuads([
+          ...previous.quads,
+          ...painter.quads,
+        ]);
+      } else {
+        result.add(painter);
+      }
+    }
+    return result;
+  }
+
+  bool get isSampled =>
+      painters.isNotEmpty && painters.every((painter) => painter.isSampled);
+
+  @override
+  Rect? deviceBounds(Size size) {
+    Rect? bounds;
+    for (final painter in painters) {
+      if (painter.deviceBounds(size) case final next?) {
+        bounds = bounds?.expandToInclude(next) ?? next;
+      }
+    }
+    return bounds;
+  }
+
+  @override
+  void paintSamples(Canvas canvas, Size size, {required bool interleaved}) {
+    beginDraw();
+    for (final painter in painters) {
+      painter.paintSamples(canvas, size, interleaved: interleaved);
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final painter in painters) {
+      painter.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  bool shouldRepaint(PluginSpriteBatchPainter old) =>
+      painters.length != old.painters.length ||
+      painters.asMap().entries.any(
+        (entry) => entry.value.shouldRepaint(old.painters[entry.key]),
+      );
+}
+
+extension on PluginSpritePainter {
+  bool _canMerge(PluginSpritePainter other) =>
+      image == other.image &&
+      blend == other.blend &&
+      grid == other.grid &&
+      planeHeight == other.planeHeight &&
+      program == other.program &&
+      coverageScale == other.coverageScale &&
+      sampleQuads == other.sampleQuads &&
+      topLeftDiagonal == other.topLeftDiagonal &&
+      tiles?.width == other.tiles?.width &&
+      tiles?.height == other.tiles?.height &&
+      tiles?.edge == other.tiles?.edge;
+
+  PluginSpritePainter _withQuads(List next) => PluginSpritePainter(
+    image,
+    next,
+    blend,
+    grid,
+    planeHeight,
+    program,
+    tiles,
+    coverageScale,
+    sampleQuads,
+    topLeftDiagonal,
+  );
+}

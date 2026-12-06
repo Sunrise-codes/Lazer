@@ -453,7 +453,8 @@ class Catalog {
           _decodeCollections,
         );
 
-  Future<void> invalidatePlaylist(String id) => CrossPlatformPlaylistStore.owns(id)
+  Future<void> invalidatePlaylist(String id) =>
+      CrossPlatformPlaylistStore.owns(id)
       ? Future.value()
       : _expire(_playlistKey(id));
 
@@ -1004,9 +1005,11 @@ class Catalog {
       return devicePlaylists.tracksFor(playlistId);
     }
     if (playlistId == dailyRecommendationsPlaylistId) {
-      return Future.value(_home?.daily.isNotEmpty == true
-          ? _home!.daily
-          : _home?.quick ?? const <Track>[]);
+      return Future.value(
+        _home?.daily.isNotEmpty == true
+            ? _home!.daily
+            : _home?.quick ?? const <Track>[],
+      );
     }
     return _cached(
       _playlistKey(playlistId),
@@ -1061,20 +1064,25 @@ class Catalog {
       (await albumDetailsFor(key)).tracks;
 
   Future<AlbumDetails> albumDetailsFor(String key, {bool force = false}) async {
-    final reference = MusicId.tryParse(key);
+    final reference =
+        MusicId.tryParse(key) ??
+        ((int.tryParse(key) ?? 0) > 0
+            ? activeGateway.id(MusicEntityKind.album, key)
+            : null);
     if (reference == null) throw ArgumentError('Invalid album reference.');
+    final normalizedKey = reference.cacheKey;
     // Platform albums must share the same in-flight request and stored snapshot
     // as native catalogue albums. Opening a second detail or pressing play on a
     // slow connection used to start the entire metadata/song-page load again.
     final namespace = _platform.owner(reference).cacheNamespace;
-    final cacheKey = 'album-detail:$namespace:$key';
+    final cacheKey = 'album-detail:$namespace:$normalizedKey';
     if (force) await _expire(cacheKey);
     return _cached(
       cacheKey,
       const Duration(hours: 1),
       AlbumDetails.fromJson,
       (value) => value.toJson(),
-      () => _platform.albumDetails(key),
+      () => _platform.albumDetails(normalizedKey),
       failureCooldown: const Duration(seconds: 30),
     );
   }

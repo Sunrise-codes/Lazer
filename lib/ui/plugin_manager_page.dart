@@ -21,7 +21,6 @@ import '../widgets/settings_choice.dart';
 import '../widgets/settings_row.dart';
 import '../widgets/spring_buttons.dart';
 import '../widgets/build_safe_state.dart';
-import '../plugins/plugin_package.dart';
 import 'plugin_market_page.dart';
 import 'plugin_console_page.dart';
 import '../theme/shape_scale.dart';
@@ -70,15 +69,9 @@ class _PluginManagerViewState extends State<PluginManagerView>
       });
       final int length = await file.length();
       if (!mounted) return;
-      if (length > maxPluginArchiveBytes) {
-        throw const FormatException('插件包不能超过 16 MB。');
-      }
       final bytes = BytesBuilder(copy: false);
       await for (final chunk in file.openRead()) {
         if (!mounted) return;
-        if (bytes.length + chunk.length > maxPluginArchiveBytes) {
-          throw const FormatException('插件包不能超过 16 MB。');
-        }
         bytes.add(chunk);
         if (length > 0) {
           final fraction = (bytes.length / length).clamp(0.0, 1.0);
@@ -303,11 +296,7 @@ class _PluginManagerViewState extends State<PluginManagerView>
 }
 
 class _PluginRow extends StatelessWidget {
-  const _PluginRow({
-    required this.plugin,
-    required this.manager,
-
-  });
+  const _PluginRow({required this.plugin, required this.manager});
   final InstalledPlugin plugin;
   final PluginManager manager;
 
@@ -361,7 +350,9 @@ class _PluginRow extends StatelessWidget {
             height: 40,
             decoration: BoxDecoration(
               color: apple.accent.withValues(alpha: .13),
-              borderRadius: BorderRadius.circular(12 * AppleShape.scaleOf(context)),
+              borderRadius: BorderRadius.circular(
+                12 * AppleShape.scaleOf(context),
+              ),
             ),
             child: Icon(Icons.extension_rounded, color: apple.accent),
           ),
@@ -402,21 +393,31 @@ class _PluginRow extends StatelessWidget {
               ],
             ),
           ),
-          if (plugin.enabled && plugin.runtime != null && plugin.console != null)
+          if (plugin.enabled &&
+              plugin.runtime != null &&
+              plugin.console != null)
             IconButton(
               icon: const Icon(Icons.terminal_rounded),
               tooltip: context.tr('控制台'),
-              onPressed: manager.busy ? null : () {
-                final language = Localizations.localeOf(context).toLanguageTag();
-                final runtime = plugin.runtime;
-                Widget console(BuildContext _) => PluginConsolePage(
-                  manager: manager,
-                  plugin: plugin,
-                  runtime: runtime!,
-                  language: language,
-                );
-                SettingsDetailHost.open(context, page: console, view: console);
-              },
+              onPressed: manager.busy
+                  ? null
+                  : () {
+                      final language = Localizations.localeOf(
+                        context,
+                      ).toLanguageTag();
+                      final runtime = plugin.runtime;
+                      Widget console(BuildContext _) => PluginConsolePage(
+                        manager: manager,
+                        plugin: plugin,
+                        runtime: runtime!,
+                        language: language,
+                      );
+                      SettingsDetailHost.open(
+                        context,
+                        page: console,
+                        view: console,
+                      );
+                    },
             ),
           Switch(
             value: plugin.enabled,
@@ -457,7 +458,9 @@ class _PluginRow extends StatelessWidget {
                     const SizedBox(width: 8),
                     Text(
                       context.tr('卸载'),
-                      style: TextStyle(color: Theme.of(context).colorScheme.error),
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.error,
+                      ),
                     ),
                   ],
                 ),
@@ -481,7 +484,9 @@ Future<void> _showPluginDetails(
       context: context,
       builder: (BuildContext context) => Dialog(
         clipBehavior: Clip.antiAlias,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16 * AppleShape.scaleOf(context))),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16 * AppleShape.scaleOf(context)),
+        ),
         child: SizedBox(
           width: 480,
           child: _PluginDetailsSheet(plugin: plugin, manager: manager),
@@ -558,9 +563,15 @@ class _PluginDetailsSheetState extends State<_PluginDetailsSheet> {
                 height: 44,
                 decoration: BoxDecoration(
                   color: apple.accent.withValues(alpha: .13),
-                  borderRadius: BorderRadius.circular(12 * AppleShape.scaleOf(context)),
+                  borderRadius: BorderRadius.circular(
+                    12 * AppleShape.scaleOf(context),
+                  ),
                 ),
-                child: Icon(Icons.extension_rounded, color: apple.accent, size: 24),
+                child: Icon(
+                  Icons.extension_rounded,
+                  color: apple.accent,
+                  size: 24,
+                ),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -591,7 +602,12 @@ class _PluginDetailsSheetState extends State<_PluginDetailsSheet> {
           Expanded(
             child: ListView(
               children: [
-                _sectionHeader(context, Icons.language_rounded, context.tr('网络访问权限'), apple),
+                _sectionHeader(
+                  context,
+                  Icons.language_rounded,
+                  context.tr('网络访问权限'),
+                  apple,
+                ),
                 const SizedBox(height: 8),
                 if (manifest.domains.isEmpty)
                   Padding(
@@ -616,7 +632,9 @@ class _PluginDetailsSheetState extends State<_PluginDetailsSheet> {
                   Container(
                     decoration: BoxDecoration(
                       color: apple.tertiaryFill,
-                      borderRadius: BorderRadius.circular(10 * AppleShape.scaleOf(context)),
+                      borderRadius: BorderRadius.circular(
+                        10 * AppleShape.scaleOf(context),
+                      ),
                       border: Border.all(color: apple.separator, width: .5),
                     ),
                     padding: const EdgeInsets.all(12),
@@ -628,7 +646,11 @@ class _PluginDetailsSheetState extends State<_PluginDetailsSheet> {
                             padding: const EdgeInsets.symmetric(vertical: 3),
                             child: Row(
                               children: [
-                                Icon(Icons.circle, size: 5, color: apple.accent),
+                                Icon(
+                                  Icons.circle,
+                                  size: 5,
+                                  color: apple.accent,
+                                ),
                                 const SizedBox(width: 8),
                                 Expanded(
                                   child: SelectableText(
@@ -649,7 +671,9 @@ class _PluginDetailsSheetState extends State<_PluginDetailsSheet> {
                     alignment: Alignment.centerRight,
                     child: SpringTextButton(
                       onPressed: () {
-                        Clipboard.setData(ClipboardData(text: manifest.domains.join('\n')));
+                        Clipboard.setData(
+                          ClipboardData(text: manifest.domains.join('\n')),
+                        );
                         ScaffoldMessenger.of(context)
                           ..hideCurrentSnackBar()
                           ..showSnackBar(
@@ -662,7 +686,11 @@ class _PluginDetailsSheetState extends State<_PluginDetailsSheet> {
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(Icons.copy_rounded, size: 14, color: apple.accent),
+                          Icon(
+                            Icons.copy_rounded,
+                            size: 14,
+                            color: apple.accent,
+                          ),
                           const SizedBox(width: 4),
                           const TrText('复制全部域名'),
                         ],
@@ -675,14 +703,19 @@ class _PluginDetailsSheetState extends State<_PluginDetailsSheet> {
                     children: [
                       Text(
                         context.tr('允许网络访问'),
-                        style: theme.textTheme.bodySmall?.copyWith(color: apple.label),
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: apple.label,
+                        ),
                       ),
                       Switch(
                         value: widget.plugin.networkGranted,
                         onChanged: widget.manager.busy
                             ? null
                             : (value) async {
-                                await widget.manager.setNetworkPermission(manifest.id, value);
+                                await widget.manager.setNetworkPermission(
+                                  manifest.id,
+                                  value,
+                                );
                                 if (mounted) setState(() {});
                               },
                       ),
@@ -691,12 +724,19 @@ class _PluginDetailsSheetState extends State<_PluginDetailsSheet> {
                 ],
                 const SizedBox(height: 12),
                 if (manifest.socketDomains.isNotEmpty) ...[
-                  _sectionHeader(context, Icons.link_rounded, context.tr('允许 Socket 连接'), apple),
+                  _sectionHeader(
+                    context,
+                    Icons.link_rounded,
+                    context.tr('允许 Socket 连接'),
+                    apple,
+                  ),
                   const SizedBox(height: 8),
                   Container(
                     decoration: BoxDecoration(
                       color: apple.tertiaryFill,
-                      borderRadius: BorderRadius.circular(10 * AppleShape.scaleOf(context)),
+                      borderRadius: BorderRadius.circular(
+                        10 * AppleShape.scaleOf(context),
+                      ),
                       border: Border.all(color: apple.separator, width: .5),
                     ),
                     padding: const EdgeInsets.all(12),
@@ -708,7 +748,9 @@ class _PluginDetailsSheetState extends State<_PluginDetailsSheet> {
                             padding: const EdgeInsets.symmetric(vertical: 3),
                             child: Text(
                               host,
-                              style: theme.textTheme.bodyMedium?.copyWith(color: apple.label),
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                color: apple.label,
+                              ),
                             ),
                           ),
                         const SizedBox(height: 8),
@@ -717,14 +759,19 @@ class _PluginDetailsSheetState extends State<_PluginDetailsSheet> {
                           children: [
                             Text(
                               context.tr('允许 Socket 连接'),
-                              style: theme.textTheme.bodySmall?.copyWith(color: apple.label),
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: apple.label,
+                              ),
                             ),
                             Switch(
                               value: widget.plugin.socketGranted,
                               onChanged: widget.manager.busy
                                   ? null
                                   : (value) async {
-                                      await widget.manager.setSocketPermission(manifest.id, value);
+                                      await widget.manager.setSocketPermission(
+                                        manifest.id,
+                                        value,
+                                      );
                                       if (mounted) setState(() {});
                                     },
                             ),
@@ -736,12 +783,19 @@ class _PluginDetailsSheetState extends State<_PluginDetailsSheet> {
                   const SizedBox(height: 16),
                 ],
                 if (manifest.socketServerBindings.isNotEmpty) ...[
-                  _sectionHeader(context, Icons.dns_outlined, context.tr('允许 Socket 服务端'), apple),
+                  _sectionHeader(
+                    context,
+                    Icons.dns_outlined,
+                    context.tr('允许 Socket 服务端'),
+                    apple,
+                  ),
                   const SizedBox(height: 8),
                   Container(
                     decoration: BoxDecoration(
                       color: apple.tertiaryFill,
-                      borderRadius: BorderRadius.circular(10 * AppleShape.scaleOf(context)),
+                      borderRadius: BorderRadius.circular(
+                        10 * AppleShape.scaleOf(context),
+                      ),
                       border: Border.all(color: apple.separator, width: .5),
                     ),
                     padding: const EdgeInsets.all(12),
@@ -753,7 +807,9 @@ class _PluginDetailsSheetState extends State<_PluginDetailsSheet> {
                             padding: const EdgeInsets.symmetric(vertical: 3),
                             child: Text(
                               binding,
-                              style: theme.textTheme.bodyMedium?.copyWith(color: apple.label),
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                color: apple.label,
+                              ),
                             ),
                           ),
                         if (kIsWeb)
@@ -761,7 +817,9 @@ class _PluginDetailsSheetState extends State<_PluginDetailsSheet> {
                             padding: const EdgeInsets.only(top: 4),
                             child: Text(
                               context.tr('浏览器不支持 Socket 服务端。'),
-                              style: theme.textTheme.bodySmall?.copyWith(color: apple.secondaryLabel),
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: apple.secondaryLabel,
+                              ),
                             ),
                           ),
                         const SizedBox(height: 8),
@@ -770,15 +828,23 @@ class _PluginDetailsSheetState extends State<_PluginDetailsSheet> {
                           children: [
                             Text(
                               context.tr('允许 Socket 服务端'),
-                              style: theme.textTheme.bodySmall?.copyWith(color: apple.label),
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: apple.label,
+                              ),
                             ),
                             Switch(
-                              key: ValueKey('socket-server-permission-${manifest.id}'),
+                              key: ValueKey(
+                                'socket-server-permission-${manifest.id}',
+                              ),
                               value: widget.plugin.socketServerGranted,
                               onChanged: widget.manager.busy || kIsWeb
                                   ? null
                                   : (value) async {
-                                      await widget.manager.setSocketServerPermission(manifest.id, value);
+                                      await widget.manager
+                                          .setSocketServerPermission(
+                                            manifest.id,
+                                            value,
+                                          );
                                       if (mounted) setState(() {});
                                     },
                             ),
@@ -790,12 +856,19 @@ class _PluginDetailsSheetState extends State<_PluginDetailsSheet> {
                   const SizedBox(height: 16),
                 ],
                 if (manifest.websocketDomains.isNotEmpty) ...[
-                  _sectionHeader(context, Icons.swap_calls_rounded, context.tr('WebSocket 实时通信'), apple),
+                  _sectionHeader(
+                    context,
+                    Icons.swap_calls_rounded,
+                    context.tr('WebSocket 实时通信'),
+                    apple,
+                  ),
                   const SizedBox(height: 8),
                   Container(
                     decoration: BoxDecoration(
                       color: apple.tertiaryFill,
-                      borderRadius: BorderRadius.circular(10 * AppleShape.scaleOf(context)),
+                      borderRadius: BorderRadius.circular(
+                        10 * AppleShape.scaleOf(context),
+                      ),
                       border: Border.all(color: apple.separator, width: .5),
                     ),
                     padding: const EdgeInsets.all(12),
@@ -807,7 +880,9 @@ class _PluginDetailsSheetState extends State<_PluginDetailsSheet> {
                             padding: const EdgeInsets.symmetric(vertical: 3),
                             child: Text(
                               ws,
-                              style: theme.textTheme.bodyMedium?.copyWith(color: apple.label),
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                color: apple.label,
+                              ),
                             ),
                           ),
                         const SizedBox(height: 8),
@@ -816,14 +891,20 @@ class _PluginDetailsSheetState extends State<_PluginDetailsSheet> {
                           children: [
                             Text(
                               context.tr('允许 WebSocket 连接'),
-                              style: theme.textTheme.bodySmall?.copyWith(color: apple.label),
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: apple.label,
+                              ),
                             ),
                             Switch(
                               value: widget.plugin.websocketGranted,
                               onChanged: widget.manager.busy
                                   ? null
                                   : (value) async {
-                                      await widget.manager.setWebsocketPermission(manifest.id, value);
+                                      await widget.manager
+                                          .setWebsocketPermission(
+                                            manifest.id,
+                                            value,
+                                          );
                                       if (mounted) setState(() {});
                                     },
                             ),
@@ -835,12 +916,19 @@ class _PluginDetailsSheetState extends State<_PluginDetailsSheet> {
                   const SizedBox(height: 16),
                 ],
                 if (manifest.websocketServerBindings.isNotEmpty) ...[
-                  _sectionHeader(context, Icons.dns_outlined, context.tr('WebSocket 服务端'), apple),
+                  _sectionHeader(
+                    context,
+                    Icons.dns_outlined,
+                    context.tr('WebSocket 服务端'),
+                    apple,
+                  ),
                   const SizedBox(height: 8),
                   Container(
                     decoration: BoxDecoration(
                       color: apple.tertiaryFill,
-                      borderRadius: BorderRadius.circular(10 * AppleShape.scaleOf(context)),
+                      borderRadius: BorderRadius.circular(
+                        10 * AppleShape.scaleOf(context),
+                      ),
                       border: Border.all(color: apple.separator, width: .5),
                     ),
                     padding: const EdgeInsets.all(12),
@@ -852,7 +940,9 @@ class _PluginDetailsSheetState extends State<_PluginDetailsSheet> {
                             padding: const EdgeInsets.symmetric(vertical: 3),
                             child: Text(
                               binding,
-                              style: theme.textTheme.bodyMedium?.copyWith(color: apple.label),
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                color: apple.label,
+                              ),
                             ),
                           ),
                         if (kIsWeb)
@@ -860,7 +950,9 @@ class _PluginDetailsSheetState extends State<_PluginDetailsSheet> {
                             padding: const EdgeInsets.only(top: 4),
                             child: Text(
                               context.tr('浏览器不支持 WebSocket 服务端。'),
-                              style: theme.textTheme.bodySmall?.copyWith(color: apple.secondaryLabel),
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: apple.secondaryLabel,
+                              ),
                             ),
                           ),
                         const SizedBox(height: 8),
@@ -869,15 +961,23 @@ class _PluginDetailsSheetState extends State<_PluginDetailsSheet> {
                           children: [
                             Text(
                               context.tr('允许 WebSocket 服务端'),
-                              style: theme.textTheme.bodySmall?.copyWith(color: apple.label),
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: apple.label,
+                              ),
                             ),
                             Switch(
-                              key: ValueKey('websocket-server-permission-${manifest.id}'),
+                              key: ValueKey(
+                                'websocket-server-permission-${manifest.id}',
+                              ),
                               value: widget.plugin.websocketServerGranted,
                               onChanged: widget.manager.busy || kIsWeb
                                   ? null
                                   : (value) async {
-                                      await widget.manager.setWebsocketServerPermission(manifest.id, value);
+                                      await widget.manager
+                                          .setWebsocketServerPermission(
+                                            manifest.id,
+                                            value,
+                                          );
                                       if (mounted) setState(() {});
                                     },
                             ),
@@ -889,7 +989,12 @@ class _PluginDetailsSheetState extends State<_PluginDetailsSheet> {
                   const SizedBox(height: 16),
                 ],
                 if (manifest.dataPermissions.isNotEmpty) ...[
-                  _sectionHeader(context, Icons.privacy_tip_outlined, context.tr('隐私资料权限'), apple),
+                  _sectionHeader(
+                    context,
+                    Icons.privacy_tip_outlined,
+                    context.tr('隐私资料权限'),
+                    apple,
+                  ),
                   const SizedBox(height: 8),
                   for (final scope in manifest.dataPermissions)
                     SwitchListTile.adaptive(
@@ -904,15 +1009,26 @@ class _PluginDetailsSheetState extends State<_PluginDetailsSheet> {
                         _ => scope,
                       }),
                       value: widget.plugin.dataAccess.granted.contains(scope),
-                      onChanged: widget.manager.busy ? null : (value) async {
-                        await widget.manager.setDataPermission(manifest.id, scope, value);
-                        if (mounted) setState(() {});
-                      },
+                      onChanged: widget.manager.busy
+                          ? null
+                          : (value) async {
+                              await widget.manager.setDataPermission(
+                                manifest.id,
+                                scope,
+                                value,
+                              );
+                              if (mounted) setState(() {});
+                            },
                     ),
                   const SizedBox(height: 16),
                 ],
                 if (manifest.filesystem) ...[
-                  _sectionHeader(context, Icons.folder_copy_outlined, context.tr('文件管理权限'), apple),
+                  _sectionHeader(
+                    context,
+                    Icons.folder_copy_outlined,
+                    context.tr('文件管理权限'),
+                    apple,
+                  ),
                   const SizedBox(height: 8),
                   Padding(
                     padding: const EdgeInsets.only(left: 4),
@@ -929,7 +1045,9 @@ class _PluginDetailsSheetState extends State<_PluginDetailsSheet> {
                     children: [
                       Text(
                         context.tr('允许文件管理'),
-                        style: theme.textTheme.bodySmall?.copyWith(color: apple.label),
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: apple.label,
+                        ),
                       ),
                       Switch(
                         key: ValueKey('filesystem-permission-${manifest.id}'),
@@ -948,7 +1066,12 @@ class _PluginDetailsSheetState extends State<_PluginDetailsSheet> {
                   ),
                   const SizedBox(height: 16),
                 ],
-                _sectionHeader(context, Icons.folder_outlined, context.tr('本地数据存储'), apple),
+                _sectionHeader(
+                  context,
+                  Icons.folder_outlined,
+                  context.tr('本地数据存储'),
+                  apple,
+                ),
                 const SizedBox(height: 8),
                 Padding(
                   padding: const EdgeInsets.only(left: 4),
@@ -974,16 +1097,21 @@ class _PluginDetailsSheetState extends State<_PluginDetailsSheet> {
     );
   }
 
-  Widget _sectionHeader(BuildContext context, IconData icon, String title, AppleSemanticColors apple) {
+  Widget _sectionHeader(
+    BuildContext context,
+    IconData icon,
+    String title,
+    AppleSemanticColors apple,
+  ) {
     return Row(
       children: [
         Icon(icon, size: 16, color: apple.accent),
         const SizedBox(width: 6),
         Text(
           title,
-          style: Theme.of(context).textTheme.titleSmall?.copyWith(
-            fontWeight: FontWeight.w600,
-          ),
+          style: Theme.of(
+            context,
+          ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
         ),
       ],
     );

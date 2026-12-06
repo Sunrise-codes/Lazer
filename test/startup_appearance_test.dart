@@ -46,6 +46,9 @@ class _DelayedPlugins extends PluginManager {
   int calls = 0;
 
   @override
+  Future<void> restoreStartupPlugins() async {}
+
+  @override
   Future<void> restore() {
     calls++;
     enteredRestore.complete();

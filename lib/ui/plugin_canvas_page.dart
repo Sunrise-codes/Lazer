@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -11,6 +12,13 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../audio/audio_engine.dart';
+import '../l10n/app_localizations.dart';
+import '../widgets/window_chrome.dart';
+import 'plugin_canvas_fonts.dart';
+import 'plugin_canvas_pixels.dart';
+import 'plugin_canvas_scene.dart';
+import 'plugin_canvas_sprites.dart';
+import 'plugin_canvas_ticker.dart';
 import '../plugins/plugin_extensions.dart';
 import '../plugins/plugin_manager.dart';
 import '../plugins/plugin_page_navigation.dart';
@@ -18,6 +26,154 @@ import '../plugins/plugin_runtime.dart';
 import '../state/app_state.dart';
 import 'plugin_canvas_worker.dart'
     if (dart.library.js_interop) 'plugin_canvas_worker_web.dart';
+
+@visibleForTesting
+class PluginCanvasEventCancelled implements Exception {
+  const PluginCanvasEventCancelled();
+
+  @override
+  String toString() => 'Plugin canvas event cancelled';
+}
+
+@visibleForTesting
+class PluginCanvasEventEpoch {
+  int _value = 0;
+  Completer<void>? _invalidation = Completer<void>();
+  bool _closed = false;
+
+  int get value => _value;
+  Future<void> get invalidation =>
+      _invalidation?.future ?? Future<void>.value();
+
+  bool isCurrent(int epoch) => !_closed && epoch == _value;
+
+  void invalidate() {
+    if (_closed) return;
+    _value++;
+    final previous = _invalidation;
+    _invalidation = Completer<void>();
+    if (previous != null && !previous.isCompleted) previous.complete();
+  }
+
+  void close() {
+    if (_closed) return;
+    _closed = true;
+    _value++;
+    final previous = _invalidation;
+    _invalidation = null;
+    if (previous != null && !previous.isCompleted) previous.complete();
+  }
+
+  Future<T> wait<T>(int epoch, Future<T> operation) {
+    if (!isCurrent(epoch)) {
+      return Future<T>.error(const PluginCanvasEventCancelled());
+    }
+    final cancelled = _invalidation!.future.then<T>(
+      (_) => throw const PluginCanvasEventCancelled(),
+    );
+    return Future.any<T>([operation, cancelled]);
+  }
+}
+
+@visibleForTesting
+class PluginCanvasActionQueue {
+  final Queue<String> _actions = Queue<String>();
+
+  int get length => _actions.length;
+  bool get isEmpty => _actions.isEmpty;
+
+  void add(String action) => _actions.addLast(action);
+
+  String? take() => _actions.isEmpty ? null : _actions.removeFirst();
+
+  void clear() => _actions.clear();
+}
+
+@visibleForTesting
+class PluginCanvasWasmCallQueue {
+  final Queue<_PluginCanvasQueuedCall> _pending =
+      Queue<_PluginCanvasQueuedCall>();
+  _PluginCanvasQueuedCall? _active;
+  bool _busy = false;
+  bool _closed = false;
+
+  Future<T> run<T>(Future<T> Function() operation) {
+    if (_closed) {
+      return Future<T>.error(StateError('Plugin canvas calls are closed'));
+    }
+    final completer = Completer<T>();
+    _pending.add(_PluginCanvasWasmCall<T>(operation, completer, _finish));
+    _drain();
+    return completer.future;
+  }
+
+  void close() {
+    if (_closed) return;
+    _closed = true;
+    _active?.cancel();
+    _active = null;
+    for (final call in _pending) {
+      call.cancel();
+    }
+    _pending.clear();
+    _busy = false;
+  }
+
+  void _drain() {
+    if (_busy || _closed || _pending.isEmpty) return;
+    _busy = true;
+    final call = _pending.removeFirst();
+    _active = call;
+    call.start();
+  }
+
+  void _finish(_PluginCanvasQueuedCall call) {
+    if (identical(_active, call)) _active = null;
+    _busy = false;
+    _drain();
+  }
+}
+
+abstract interface class _PluginCanvasQueuedCall {
+  void start();
+  void cancel();
+}
+
+class _PluginCanvasWasmCall<T> implements _PluginCanvasQueuedCall {
+  _PluginCanvasWasmCall(this.operation, this.completer, this.finished);
+
+  final Future<T> Function() operation;
+  final Completer<T> completer;
+  final void Function(_PluginCanvasQueuedCall call) finished;
+  bool _settled = false;
+
+  @override
+  void start() {
+    Future<T>.sync(operation).then(
+      (value) {
+        if (!_settled) {
+          _settled = true;
+          completer.complete(value);
+        }
+        finished(this);
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        if (!_settled) {
+          _settled = true;
+          completer.completeError(error, stackTrace);
+        }
+        finished(this);
+      },
+    );
+  }
+
+  @override
+  void cancel() {
+    if (_settled) return;
+    _settled = true;
+    completer.completeError(StateError('Plugin canvas calls are closed'));
+  }
+}
 
 /// A foreground surface for a plugin-owned view. Only bounded data crosses the
 /// worker boundary. The plugin defines its controls, coordinates and behavior.
@@ -44,21 +200,34 @@ class _PluginCanvasState extends State<PluginCanvasPage>
   late final PluginRuntime? runtime = widget.plugin.runtime;
   late final Widget workerView = worker.view;
   late final Ticker ticker;
+  final frameScheduler = PluginCanvasFrameScheduler();
   final clock = Stopwatch()..start();
   final input = <List<Object>>[];
   final focus = FocusNode();
+  final eventEpoch = PluginCanvasEventEpoch();
+  final wasmCalls = PluginCanvasWasmCallQueue();
+  final actionQueue = PluginCanvasActionQueue();
   AppState get player => widget.state;
-  int generation = 0;
+  Future<void> eventTail = Future<void>.value();
+  int pendingEvents = 0;
   bool busy = false;
-  String? queuedAction;
+  int renderedEpoch = -1;
   String? trackId, pickedText, error;
   Map view = const {};
+  final images = <String, Uint8List>{};
+  double? canvasRasterScale;
+  PluginCanvasTextures? textures;
+  Future<void>? loadingTextures;
+  Map<String, String> fontFamilies = const {};
+  int _requestGeneration = 0;
+  int _pendingHostRequests = 0;
+  bool _detachedActionRunning = false;
   bool get mobile =>
       defaultTargetPlatform == TargetPlatform.android ||
       defaultTargetPlatform == TargetPlatform.iOS;
   bool current(int epoch) =>
       mounted &&
-      generation == epoch &&
+      eventEpoch.isCurrent(epoch) &&
       widget.plugin.enabled &&
       runtime != null &&
       identical(widget.plugin.runtime, runtime) &&
@@ -66,8 +235,12 @@ class _PluginCanvasState extends State<PluginCanvasPage>
   @override
   void initState() {
     super.initState();
-    ticker = createTicker((_) {
-      if (!busy && view['animate'] == true) unawaited(_event('frame'));
+    ticker = createTicker((elapsed) {
+      if (!busy &&
+          view['animate'] == true &&
+          frameScheduler.shouldDispatch(elapsed, player.pluginCanvasFps)) {
+        unawaited(_event('frame'));
+      }
     });
     WidgetsBinding.instance.addObserver(this);
     player.addListener(_trackChanged);
@@ -89,8 +262,9 @@ class _PluginCanvasState extends State<PluginCanvasPage>
     if (trackId == player.current?.id) return;
     trackId = player.current?.id;
     pickedText = null;
-    queuedAction = null;
-    generation++;
+    actionQueue.clear();
+    frameScheduler.reset();
+    eventEpoch.invalidate();
     input.clear();
     unawaited(_event('track'));
   }
@@ -104,22 +278,54 @@ class _PluginCanvasState extends State<PluginCanvasPage>
 
   @override
   void dispose() {
-    generation++;
+    actionQueue.clear();
+    eventEpoch.close();
+    wasmCalls.close();
     ticker.dispose();
     focus.dispose();
     player.removeListener(_trackChanged);
     WidgetsBinding.instance.removeObserver(this);
     worker.close();
+    textures?.dispose();
     if (mobile && !kIsWeb && widget.page.landscape) {
       unawaited(SystemChrome.setPreferredOrientations([]));
     }
     super.dispose();
   }
 
-  Future<void> _event(String event, {String? action}) async {
-    final epoch = generation;
-    if (!current(epoch)) return;
+  Future<void> _loadTextures() async {
+    final files = await player.pluginManager.readPageTextures(widget.plugin);
+    if (!mounted) return;
+    final loaded = PluginCanvasTextures();
+    await loaded.load(files);
+    if (mounted) {
+      textures = loaded;
+    } else {
+      loaded.dispose();
+    }
+  }
+
+  Future<void> _event(String event, {String? action}) {
+    final epoch = eventEpoch.value;
+    if (!current(epoch)) return Future<void>.value();
+    pendingEvents++;
     busy = true;
+    final scheduled = eventTail.then(
+      (_) => _runEvent(event, action: action, epoch: epoch),
+    );
+    eventTail = scheduled.then<void>((_) {}, onError: (_, _) {});
+    return scheduled.whenComplete(() {
+      pendingEvents--;
+      if (pendingEvents == 0) busy = false;
+    });
+  }
+
+  Future<void> _runEvent(
+    String event, {
+    String? action,
+    required int epoch,
+  }) async {
+    if (!current(epoch)) return;
     final track = player.current;
     final inputs = List.of(input);
     input.clear();
@@ -133,20 +339,45 @@ class _PluginCanvasState extends State<PluginCanvasPage>
             : {
                 'title': track.title,
                 'artist': track.artist,
+                'hasArtwork': track.coverUrl?.isNotEmpty == true,
                 'duration': track.duration.inMilliseconds,
                 'seed': track.coverSeed,
               },
     };
     try {
+      if (event == 'open' || event == 'track') {
+        fontFamilies = await eventEpoch.wait(
+          epoch,
+          PluginCanvasFonts.load(player.pluginManager, widget.plugin),
+        );
+        if (!current(epoch)) return;
+        if (widget.plugin.manifest.textures.isNotEmpty) {
+          await eventEpoch.wait(
+            epoch,
+            loadingTextures ??= _loadTextures().catchError((Object error) {
+              loadingTextures = null;
+              throw error;
+            }),
+          );
+        }
+        if (!current(epoch)) return;
+      }
       for (int step = 0; step < 24; step++) {
-        final result = await worker.invoke('page_event', {
+        final position = player.precisePosition;
+        final elapsed = clock.elapsed;
+        final result = await _invoke('page_event', {
           ...data,
           'page': widget.page.id,
-          'position': player.precisePosition.inMilliseconds,
-          'time': clock.elapsedMilliseconds,
+          'gpuBatchVersion': 1,
+          'position': position.inMilliseconds,
+          'positionUs': position.inMicroseconds,
+          'time': elapsed.inMilliseconds,
+          'timeUs': elapsed.inMicroseconds,
+          'rasterScale': ?canvasRasterScale,
+          if (images.isEmpty) 'includeAssets': true,
           'playing': player.playing,
           'buffering': player.buffering,
-        });
+        }, epoch);
         if (!current(epoch)) return;
         if (result is! Map || result['error'] != null) {
           throw FormatException(
@@ -154,21 +385,49 @@ class _PluginCanvasState extends State<PluginCanvasPage>
           );
         }
         if (result['view'] case final Map next) {
+          await eventEpoch.wait(
+            epoch,
+            PluginCanvasPixels.prepare(next['layers']),
+          );
+          if (!current(epoch)) return;
+          await eventEpoch.wait(
+            epoch,
+            (textures ??= PluginCanvasTextures()).prepareGlyphs(next['layers']),
+          );
+          if (!current(epoch)) return;
+          final supplied = next.remove('assets');
+          if (supplied is Map && images.isEmpty) {
+            final decoded = <String, Uint8List>{};
+            for (final entry in supplied.entries.take(16)) {
+              if (entry.key is String && entry.value is String) {
+                decoded[entry.key as String] = base64Decode(
+                  entry.value as String,
+                );
+              }
+            }
+            images.addAll(decoded);
+          }
           setState(() {
             view = next;
+            renderedEpoch = epoch;
             error = null;
           });
           if (next['animate'] == true && !ticker.isActive) {
             focus.requestFocus();
+            frameScheduler.reset();
             ticker.start();
           }
           if (next['animate'] != true && ticker.isActive) ticker.stop();
+        } else if (renderedEpoch != epoch) {
+          renderedEpoch = epoch;
         }
         final request = result['request'];
         if (request == null) return;
         if (request is! Map) {
           throw const FormatException('Invalid page request');
         }
+        final requestGeneration = _requestGeneration;
+        _pendingHostRequests++;
         data = {'event': 'reply', 'tag': request['tag']};
         try {
           data['value'] = await _request(
@@ -178,10 +437,16 @@ class _PluginCanvasState extends State<PluginCanvasPage>
           );
         } catch (e) {
           data['error'] = e.toString();
+        } finally {
+          _pendingHostRequests--;
         }
-        if (!current(epoch)) return;
+        if (requestGeneration != _requestGeneration || !current(epoch)) {
+          return;
+        }
       }
       throw const FormatException('Too many page requests');
+    } on PluginCanvasEventCancelled {
+      return;
     } catch (e) {
       if (current(epoch)) {
         ticker.stop();
@@ -189,21 +454,38 @@ class _PluginCanvasState extends State<PluginCanvasPage>
       }
     } finally {
       if (current(epoch)) {
-        busy = false;
-        final next = queuedAction;
-        queuedAction = null;
-        if (next != null) unawaited(_event('action', action: next));
+        _drainAction();
       }
     }
   }
 
+  Future<Object?> _invoke(
+    String operation,
+    Map<String, dynamic> args,
+    int epoch,
+  ) {
+    final call = wasmCalls.run(() {
+      if (!current(epoch)) {
+        throw const PluginCanvasEventCancelled();
+      }
+      return worker.invoke(operation, args);
+    });
+    // This path runs once per animation tick. Racing every short-lived call
+    // against the epoch invalidation future retains a listener until the
+    // track changes, which grows during a long stage. The serialized worker
+    // call remains bounded by its own timeout and callers check [current]
+    // immediately after it completes. Explicitly cancellable host waits keep
+    // their cancellation race in [_request].
+    return call;
+  }
+
   Future<void> _chunk(String kind, Object data, int epoch) async {
     if (!current(epoch)) return;
-    final reply = await worker.invoke('page_chunk', {
+    final reply = await _invoke('page_chunk', {
       'page': widget.page.id,
       'kind': kind,
       'data': data,
-    });
+    }, epoch);
     if (reply is Map && reply['error'] != null) {
       throw FormatException(reply['error'].toString());
     }
@@ -232,21 +514,27 @@ class _PluginCanvasState extends State<PluginCanvasPage>
         if (!current(epoch) || ModalRoute.isCurrentOf(context) != true) {
           return false;
         }
-        return dispatchPluginPageNavigation(
-          widget.state.pluginManager.pageNavigation,
-          widget.plugin.manifest,
-          r['op'] as String,
-          id: r['id'],
+        return eventEpoch.wait(
+          epoch,
+          dispatchPluginPageNavigation(
+            widget.state.pluginManager.pageNavigation,
+            widget.plugin.manifest,
+            r['op'] as String,
+            id: r['id'],
+          ),
         );
       case 'playback':
         if (r['playing'] == false) player.pause();
         if (r['seek'] case final int pos) {
-          await player.seekTo(Duration(milliseconds: math.max(0, pos)));
+          await eventEpoch.wait(
+            epoch,
+            player.seekTo(Duration(milliseconds: math.max(0, pos))),
+          );
         }
         if (current(epoch) && r['playing'] == true) player.play();
         return null;
       case 'lyrics':
-        await player.ensureCurrentLyrics();
+        await eventEpoch.wait(epoch, player.ensureCurrentLyrics());
         if (!current(epoch)) return null;
         var batch = <Map<String, Object>>[], bytes = 0;
         for (final line in player.lyrics) {
@@ -275,27 +563,39 @@ class _PluginCanvasState extends State<PluginCanvasPage>
         return _audioLevels(epoch, r['duration']);
       case 'pickText':
         pickedText = null;
-        final ext = r['extension'];
+        final raw = r['extensions'] ?? [r['extension']];
+        final validExtension = RegExp(r'^[a-z0-9]{1,10}$');
         if (!fromAction ||
-            ext is! String ||
-            !RegExp(r'^[a-z0-9]{1,10}$').hasMatch(ext)) {
+            raw is! List ||
+            raw.isEmpty ||
+            !raw.every((v) => v is String && validExtension.hasMatch(v))) {
           throw const FormatException('Invalid file selection');
         }
-        final file = await openFile(
-          acceptedTypeGroups: [
-            XTypeGroup(
-              label: ext.toUpperCase(),
-              extensions: [ext],
-              mimeTypes: ['text/plain', 'application/octet-stream'],
-              uniformTypeIdentifiers: ['public.data'],
-            ),
-          ],
+        final extensions = raw.cast<String>().toSet().toList();
+        final file = await eventEpoch.wait(
+          epoch,
+          openFile(
+            acceptedTypeGroups: [
+              XTypeGroup(
+                label: extensions.join(', ').toUpperCase(),
+                extensions: extensions,
+                mimeTypes: [
+                  'text/plain',
+                  'application/octet-stream',
+                  if (extensions.contains('json')) 'application/json',
+                ],
+                uniformTypeIdentifiers: ['public.data'],
+              ),
+            ],
+          ),
         );
         if (file == null || !current(epoch)) return false;
-        if (await file.length() > 512 * 1024) {
+        if (await eventEpoch.wait(epoch, file.length()) > 512 * 1024) {
           throw const FormatException('File exceeds 512 KiB');
         }
-        final text = utf8.decode(await file.readAsBytes());
+        final text = utf8.decode(
+          await eventEpoch.wait(epoch, file.readAsBytes()),
+        );
         if (!current(epoch)) return false;
         pickedText = text;
         return _text(text, epoch);
@@ -317,9 +617,14 @@ class _PluginCanvasState extends State<PluginCanvasPage>
           throw const FormatException('Invalid storage key');
         }
         final path = [namespace, widget.plugin.manifest.id, key].join('.');
-        final prefs = await SharedPreferences.getInstance();
+        final prefs = await eventEpoch.wait(
+          epoch,
+          SharedPreferences.getInstance(),
+        );
         if (!current(epoch)) return null;
-        if (r['op'] == 'remove') return prefs.remove(path);
+        if (r['op'] == 'remove') {
+          return eventEpoch.wait(epoch, prefs.remove(path));
+        }
         if (r['op'] == 'read') {
           final value = prefs.get(path);
           if (r['streamText'] == true) return _text(value as String?, epoch);
@@ -329,16 +634,19 @@ class _PluginCanvasState extends State<PluginCanvasPage>
           return value;
         }
         if (r['pickedText'] == true && pickedText != null) {
-          return prefs.setString(path, pickedText!);
+          return eventEpoch.wait(epoch, prefs.setString(path, pickedText!));
         }
         final value = r['value'];
         if (value is List &&
             value.length <= 32 &&
             value.every((v) => v is String && v.length <= 256)) {
-          return prefs.setStringList(path, value.cast<String>());
+          return eventEpoch.wait(
+            epoch,
+            prefs.setStringList(path, value.cast<String>()),
+          );
         }
         if (value is String && value.length <= 8192) {
-          return prefs.setString(path, value);
+          return eventEpoch.wait(epoch, prefs.setString(path, value));
         }
         throw const FormatException('Invalid storage value');
       default:
@@ -385,7 +693,13 @@ class _PluginCanvasState extends State<PluginCanvasPage>
           if (stamp - samples.first.first >= target) break;
         }
       }
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await eventEpoch.wait(
+        epoch,
+        Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+    }
+    if (!current(epoch)) {
+      throw const PluginCanvasEventCancelled();
     }
     return samples;
   }
@@ -399,8 +713,56 @@ class _PluginCanvasState extends State<PluginCanvasPage>
     input.add([...event, player.precisePosition.inMilliseconds]);
   }
 
+  void _action(String id) {
+    final epoch = eventEpoch.value;
+    if (!current(epoch) || renderedEpoch != epoch) return;
+    if (id == 'import' || id == 'lobby') {
+      _requestGeneration++;
+    }
+    actionQueue.add(id);
+    if (!busy) {
+      _drainAction();
+    } else if (_pendingHostRequests > 0) {
+      _drainConcurrentAction();
+    }
+  }
+
+  void _drainAction() {
+    if (!current(eventEpoch.value)) return;
+    final action = actionQueue.take();
+    if (action != null) {
+      unawaited(_event('action', action: action));
+    }
+  }
+
+  void _drainConcurrentAction() {
+    if (_detachedActionRunning ||
+        _pendingHostRequests == 0 ||
+        !current(eventEpoch.value)) {
+      return;
+    }
+    final action = actionQueue.take();
+    if (action == null) return;
+    _detachedActionRunning = true;
+    final epoch = eventEpoch.value;
+    pendingEvents++;
+    busy = true;
+    unawaited(
+      _runEvent('action', action: action, epoch: epoch).whenComplete(() {
+        pendingEvents--;
+        _detachedActionRunning = false;
+        if (pendingEvents == 0) busy = false;
+        if (!actionQueue.isEmpty && _pendingHostRequests > 0) {
+          _drainConcurrentAction();
+        }
+      }),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final chrome = WindowChromeScope.maybeLayoutOf(context);
+    final inline = chrome?.inline == true && chrome?.reveal != null;
     final extent = view['size'];
     final w = extent is List && extent.length == 2 ? extent.first : null;
     final h = extent is List && extent.length == 2 ? extent.last : null;
@@ -412,6 +774,28 @@ class _PluginCanvasState extends State<PluginCanvasPage>
     final hud = view['overlay'] == 'hud';
     final body = LayoutBuilder(
       builder: (context, box) {
+        final fit = applyBoxFit(BoxFit.contain, size, box.biggest).destination;
+        final topMargin = (box.maxHeight - fit.height) / 2;
+        final sideMargin = (box.maxWidth - fit.width) / 2;
+        final chromeHeight = inline
+            ? kInlineChromeInset
+            : kMinInteractiveDimension;
+        // Wide phones can put Close entirely in the side letterbox. A tall
+        // window already has room above the stage for its own controls.
+        final inset =
+            topMargin >= chromeHeight ||
+                !inline && sideMargin >= kMinInteractiveDimension
+            ? 0.0
+            : chromeHeight;
+        final rasterScale =
+            MediaQuery.devicePixelRatioOf(context) *
+            math.min(
+              box.maxWidth / size.width,
+              (box.maxHeight - inset) / size.height,
+            );
+        canvasRasterScale = rasterScale > 0 && rasterScale.isFinite
+            ? rasterScale
+            : null;
         void pointer(String kind, PointerEvent e) => _input([
           kind,
           e.pointer,
@@ -427,13 +811,7 @@ class _PluginCanvasState extends State<PluginCanvasPage>
                   TextButton(
                     onPressed: a['enabled'] == false
                         ? null
-                        : () {
-                            if (busy) {
-                              queuedAction = a['id'] as String;
-                            } else {
-                              unawaited(_event('action', action: a['id']));
-                            }
-                          },
+                        : () => _action(a['id'] as String),
                     child: Text(a['label'] as String),
                   ),
           ],
@@ -453,73 +831,151 @@ class _PluginCanvasState extends State<PluginCanvasPage>
                 view['background'] is int ? view['background'] : 0xff10151b,
               ),
             ),
-            Listener(
-              behavior: HitTestBehavior.opaque,
-              onPointerDown: (e) => pointer('down', e),
-              onPointerMove: (e) => pointer('move', e),
-              onPointerUp: (e) => pointer('up', e),
-              onPointerCancel: (e) => pointer('cancel', e),
-              child: CustomPaint(
-                key: const ValueKey('plugin-canvas'),
-                painter: _CanvasPainter(size, view['polygons']),
-              ),
-            ),
-            if (!hud || error != null)
-              const ColoredBox(color: Color(0x99000000)),
-            if (!hud || error != null)
-              Center(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 48,
-                    vertical: 16,
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        view['heading']?.toString() ?? widget.page.title,
-                        style: Theme.of(context).textTheme.headlineSmall,
-                        textAlign: TextAlign.center,
+            if (view['layers'] is List && error == null)
+              Padding(
+                padding: EdgeInsets.only(top: inset),
+                child: FittedBox(
+                  fit: BoxFit.contain,
+                  child: RepaintBoundary(
+                    key: const ValueKey('plugin-scene-boundary'),
+                    child: SizedBox.fromSize(
+                      key: const ValueKey('plugin-canvas'),
+                      size: size,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          Listener(
+                            behavior: HitTestBehavior.opaque,
+                            onPointerDown: (e) => _input([
+                              'down',
+                              e.pointer,
+                              e.localPosition.dx,
+                              e.localPosition.dy,
+                            ]),
+                            onPointerMove: (e) => _input([
+                              'move',
+                              e.pointer,
+                              e.localPosition.dx,
+                              e.localPosition.dy,
+                            ]),
+                            onPointerUp: (e) => _input([
+                              'up',
+                              e.pointer,
+                              e.localPosition.dx,
+                              e.localPosition.dy,
+                            ]),
+                            onPointerCancel: (e) => _input([
+                              'cancel',
+                              e.pointer,
+                              e.localPosition.dx,
+                              e.localPosition.dy,
+                            ]),
+                          ),
+                          PluginCanvasScene(
+                            layers: view['layers'] as List,
+                            rasterScale: rasterScale,
+                            vertexGrid: PluginCanvasScene.gridFor(
+                              view['subpixelBits'],
+                              rasterScale,
+                            ),
+                            assets: images,
+                            textures: textures?.images ?? const {},
+                            fontFamilies: fontFamilies,
+                            coverUrl: player.current?.coverUrl,
+                            onAction: _action,
+                            mesh: CustomPaint(
+                              painter: _CanvasPainter(
+                                size,
+                                view['polygons'],
+                                skip: view['meshFrom'],
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-                      if (view['text'] != null || error != null)
-                        Text(
-                          error ?? view['text'].toString(),
-                          textAlign: TextAlign.center,
-                        ),
-                      controls,
-                    ],
+                    ),
                   ),
                 ),
               )
             else ...[
-              Align(
-                alignment: Alignment.topCenter,
-                child: SafeArea(child: controls),
-              ),
-              Center(
-                child: IgnorePointer(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        view['heading']?.toString() ?? '',
-                        style: Theme.of(context).textTheme.headlineMedium,
-                      ),
-                      Text(
-                        view['text']?.toString() ?? '',
-                        textAlign: TextAlign.center,
-                      ),
-                    ],
-                  ),
+              Listener(
+                behavior: HitTestBehavior.opaque,
+                onPointerDown: (e) => pointer('down', e),
+                onPointerMove: (e) => pointer('move', e),
+                onPointerUp: (e) => pointer('up', e),
+                onPointerCancel: (e) => pointer('cancel', e),
+                child: CustomPaint(
+                  key: const ValueKey('plugin-canvas'),
+                  painter: _CanvasPainter(size, view['polygons']),
                 ),
               ),
+              if (!hud || error != null)
+                const ColoredBox(color: Color(0x99000000)),
+              if (!hud || error != null)
+                Center(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 48,
+                      vertical: 16,
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          view['heading']?.toString() ?? widget.page.title,
+                          style: Theme.of(context).textTheme.headlineSmall,
+                          textAlign: TextAlign.center,
+                        ),
+                        if (view['text'] != null || error != null)
+                          Text(
+                            error ?? view['text'].toString(),
+                            textAlign: TextAlign.center,
+                          ),
+                        controls,
+                      ],
+                    ),
+                  ),
+                )
+              else ...[
+                Align(
+                  alignment: Alignment.topCenter,
+                  child: SafeArea(child: controls),
+                ),
+                Center(
+                  child: IgnorePointer(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          view['heading']?.toString() ?? '',
+                          style: Theme.of(context).textTheme.headlineMedium,
+                        ),
+                        Text(
+                          view['text']?.toString() ?? '',
+                          textAlign: TextAlign.center,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
             ],
             Positioned(
               top: 0,
               right: 0,
-              child: CloseButton(
-                onPressed: () => Navigator.of(context).maybePop(),
-              ),
+              child: inline
+                  ? WindowChromeActions(
+                      playerDriven: false,
+                      leading: TextButton.icon(
+                        onPressed: () => Navigator.of(context).maybePop(),
+                        icon: const Icon(Icons.logout_rounded, size: 16),
+                        label: Text(context.tr('退出')),
+                      ),
+                      children: const [],
+                    )
+                  : CloseButton(
+                      onPressed: () => Navigator.of(context).maybePop(),
+                    ),
             ),
           ],
         );
@@ -560,7 +1016,8 @@ class _PluginCanvasState extends State<PluginCanvasPage>
 }
 
 class _CanvasPainter extends CustomPainter {
-  const _CanvasPainter(this.coordinates, this.polygons);
+  const _CanvasPainter(this.coordinates, this.polygons, {this.skip});
+  final Object? skip;
   final Size coordinates;
   final Object? polygons;
   @override
@@ -573,7 +1030,10 @@ class _CanvasPainter extends CustomPainter {
       size.height / coordinates.height,
     );
     final paint = Paint();
-    for (final p in shapes.take(4096)) {
+    for (final p
+        in shapes
+            .skip(skip is int ? (skip as int).clamp(0, shapes.length) : 0)
+            .take(4096)) {
       if (p is! List ||
           p.length < 7 ||
           p.length > 65 ||
@@ -593,5 +1053,7 @@ class _CanvasPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_CanvasPainter old) =>
-      polygons != old.polygons || coordinates != old.coordinates;
+      skip != old.skip ||
+      polygons != old.polygons ||
+      coordinates != old.coordinates;
 }

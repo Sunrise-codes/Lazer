@@ -25,49 +25,81 @@ Future<void> checkWasmCodeSizeInstallation(
     base64Encode(full).length + base64Encode(view).length,
     greaterThan(browserStorageQuota),
   );
-  Uint8List package(Uint8List main, Uint8List page, {Uint8List? resource}) {
+  Uint8List package(
+    Uint8List main,
+    Uint8List page, {
+    Uint8List? resource,
+    String resourceName = 'notes.txt',
+  }) {
     final archive = Archive()
-      ..addFile(ArchiveFile.string('plugin/manifest.json', jsonEncode({
-        'id': id,
-        'name': 'Wasm size fixture',
-        'type': 'other',
-        'runtime': 'wasm',
-        'entry': 'bin/main.wasm',
-        'capabilities': ['page_canvas_v1'],
-        'version': '1.0.0',
-        'apiVersion': 1,
-      })))
+      ..addFile(
+        ArchiveFile.string(
+          'plugin/manifest.json',
+          jsonEncode({
+            'id': id,
+            'name': 'Wasm size fixture',
+            'type': 'other',
+            'runtime': 'wasm',
+            'entry': 'bin/main.wasm',
+            'capabilities': ['page_canvas_v1'],
+            'version': '1.0.0',
+            'apiVersion': 1,
+          }),
+        ),
+      )
       ..addFile(ArchiveFile.bytes('plugin/bin/main.wasm', main))
       ..addFile(ArchiveFile.bytes('plugin/view.wasm', page));
     if (resource != null) {
-      archive.addFile(ArchiveFile.bytes('plugin/notes.txt', resource));
+      archive.addFile(ArchiveFile.bytes('plugin/$resourceName', resource));
     }
     return ZipEncoder().encodeBytes(archive, level: 0);
   }
 
   final installed = await manager.importZip(package(full, view));
   expect(installed.error, isNull);
-  expect(await installed.runtime!.invoke('ping'), {'operation': 'ping', 'args': {}});
+  expect(await installed.runtime!.invoke('ping'), {
+    'operation': 'ping',
+    'args': {},
+  });
   manager = await restart();
-  final restored = manager.plugins.singleWhere((plugin) => plugin.manifest.id == id);
+  final restored = manager.plugins.singleWhere(
+    (plugin) => plugin.manifest.id == id,
+  );
   expect(restored.error, isNull);
-  final page = WasmPluginRuntime(moduleBytes: await manager.readPageModule(restored));
+  final page = WasmPluginRuntime(
+    moduleBytes: await manager.readPageModule(restored),
+  );
   try {
-    expect(await page.invoke('page_event'), {'operation': 'page_event', 'args': {}});
+    expect(await page.invoke('page_event'), {
+      'operation': 'page_event',
+      'args': {},
+    });
   } finally {
     await page.shutdown();
   }
   final small = wasmModule();
   final over = wasmModule(codeBytes: limit + 1);
-  final codeError = throwsA(isA<FormatException>().having(
-    (error) => error.message, 'reason', contains('code exceeds 2 MiB'),
-  ));
+  final codeError = throwsA(
+    isA<FormatException>().having(
+      (error) => error.message,
+      'reason',
+      contains('code exceeds 2 MiB'),
+    ),
+  );
   await expectLater(manager.importZip(package(over, small)), codeError);
   await expectLater(manager.importZip(package(small, over)), codeError);
-  await expectLater(
-    manager.importZip(package(small, small, resource: Uint8List(limit + 1))),
-    throwsFormatException,
+  final largeFile = await manager.importZip(
+    package(
+      small,
+      small,
+      resource: Uint8List(17 * 1024 * 1024),
+      resourceName: 'LICENSE',
+    ),
   );
-  expect(await restored.runtime!.invoke('ping'), {'operation': 'ping', 'args': {}});
+  expect(largeFile.error, isNull);
+  expect(await largeFile.runtime!.invoke('ping'), {
+    'operation': 'ping',
+    'args': {},
+  });
   await manager.uninstall(id);
 }

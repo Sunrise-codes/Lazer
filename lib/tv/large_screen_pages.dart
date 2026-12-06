@@ -43,6 +43,7 @@ import '../widgets/playlist_picker_dialog.dart';
 import '../widgets/track_batch_bar.dart';
 import '../widgets/song_comments_view.dart';
 import 'large_screen_widgets.dart';
+import 'tv_mode.dart';
 
 /// Navigation and playback callbacks the shell hands to a large-screen page.
 class LargeScreenActions {
@@ -1241,9 +1242,11 @@ class _LargeScreenCollectionPageState extends State<LargeScreenCollectionPage>
       _note = null;
       unawaited(_load());
     } else {
-      _tracks = widget.state.catalog.devicePlaylists.loadedTracks(
-        widget.playlist.id,
-      ) ?? _tracks;
+      _tracks =
+          widget.state.catalog.devicePlaylists.loadedTracks(
+            widget.playlist.id,
+          ) ??
+          _tracks;
     }
   }
 
@@ -1803,187 +1806,191 @@ class _LargeScreenChartPageState extends State<LargeScreenChartPage>
     );
     final entries = _chart.entries;
     final (playable, slots) = chartPlaybackOrder(entries);
-    return Stack(
-      fit: StackFit.expand,
-      children: <Widget>[
-        CustomScrollView(
-          key: PageStorageKey<String>('large-screen-chart-${_chart.id}'),
-          slivers: <Widget>[
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: EdgeInsets.fromLTRB(inset, 20, inset, 12),
-                child: LargeScreenCollectionHeader(
-                  title: _chart.title,
-                  metadata: <String>[
-                    _chart.source,
-                    _chart.issueLabel,
-                    _countSongs(context, _chart.entries.length),
-                  ].where((value) => value.isNotEmpty).join(' · '),
-                  transitionIdentity: 'chart:${_chart.id}',
-                  coverUrl:
-                      _chart.entries.firstOrNull?.coverUrl ??
-                      _chart.entries.firstOrNull?.track?.coverUrl ??
-                      _chart.logoUrl,
-                  icon: Icons.leaderboard_rounded,
-                  actions: <Widget>[
-                    LargeScreenPrimaryButton(
-                      label: '播放全部',
-                      icon: Icons.play_arrow_rounded,
-                      onTap: playable.isEmpty
-                          ? null
-                          : () => widget.state.playQueue(playable),
-                    ),
-                    LargeScreenSecondaryButton(
-                      label: '下载',
-                      icon: Icons.download_rounded,
-                      onTap: playable.any((track) => track.isServiceTrack)
-                          ? () => unawaited(
-                              downloadTracks(
-                                context,
-                                widget.state,
-                                playable,
-                                folderName: _chart.title,
-                              ),
-                            )
-                          : null,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            if (_matching)
+    return TvFocusRegion(
+      focusToken: (_chart.id, _matching),
+      child: Stack(
+        fit: StackFit.expand,
+        children: <Widget>[
+          CustomScrollView(
+            key: PageStorageKey<String>('large-screen-chart-${_chart.id}'),
+            slivers: <Widget>[
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: EdgeInsets.fromLTRB(inset, 8, inset, 12),
-                  child: TrText('正在载入排行榜…'),
+                  padding: EdgeInsets.fromLTRB(inset, 20, inset, 12),
+                  child: LargeScreenCollectionHeader(
+                    title: _chart.title,
+                    metadata: <String>[
+                      _chart.source,
+                      _chart.issueLabel,
+                      _countSongs(context, _chart.entries.length),
+                    ].where((value) => value.isNotEmpty).join(' · '),
+                    transitionIdentity: 'chart:${_chart.id}',
+                    coverUrl:
+                        _chart.entries.firstOrNull?.coverUrl ??
+                        _chart.entries.firstOrNull?.track?.coverUrl ??
+                        _chart.logoUrl,
+                    icon: Icons.leaderboard_rounded,
+                    actions: <Widget>[
+                      LargeScreenPrimaryButton(
+                        label: '播放全部',
+                        icon: Icons.play_arrow_rounded,
+                        onTap: playable.isEmpty
+                            ? null
+                            : () => widget.state.playQueue(playable),
+                      ),
+                      LargeScreenSecondaryButton(
+                        label: '下载',
+                        icon: Icons.download_rounded,
+                        onTap: playable.any((track) => track.isServiceTrack)
+                            ? () => unawaited(
+                                downloadTracks(
+                                  context,
+                                  widget.state,
+                                  playable,
+                                  folderName: _chart.title,
+                                ),
+                              )
+                            : null,
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            SliverPadding(
-              padding: EdgeInsets.fromLTRB(inset, 12, inset, 6),
-              sliver: SliverToBoxAdapter(
-                child: _chart.entries.isEmpty
-                    ? const LargeScreenNotice(message: '暂无榜单数据')
-                    : LargeScreenSectionHeader(
-                        title: '歌曲',
-                        subtitle: _countSongs(context, _chart.entries.length),
-                      ),
+              if (_matching)
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(inset, 8, inset, 12),
+                    child: TrText('正在载入排行榜…'),
+                  ),
+                ),
+              SliverPadding(
+                padding: EdgeInsets.fromLTRB(inset, 12, inset, 6),
+                sliver: SliverToBoxAdapter(
+                  child: _chart.entries.isEmpty
+                      ? const LargeScreenNotice(message: '暂无榜单数据')
+                      : LargeScreenSectionHeader(
+                          title: '歌曲',
+                          subtitle: _countSongs(context, _chart.entries.length),
+                        ),
+                ),
               ),
-            ),
-            SliverPadding(
-              padding: EdgeInsets.symmetric(horizontal: inset),
-              sliver: ListenableBuilder(
-                listenable: widget.state,
-                builder: (context, _) {
-                  final indicatorAt = CurrentTrackIndicator.forList(
-                    widget.state,
-                    playable,
-                  );
-                  return SliverList.builder(
-                    itemCount: entries.length,
-                    itemBuilder: (BuildContext context, int index) {
-                      final ChartEntry entry = entries[index];
-                      final Track? track = entry.track;
-                      final slot = slots[index];
-                      final String trend = entry.changeLabel ?? '';
-                      return LargeScreenTrackRow(
-                        index: index,
-                        rank: entry.rank > 0 ? entry.rank : index + 1,
-                        title: entry.title,
-                        artist: entry.artist,
-                        imageUrl: entry.coverUrl ?? track?.coverUrl,
-                        currentIndicator: slot == null
-                            ? null
-                            : indicatorAt(slot),
-                        selectionMode: _selecting,
-                        selected: track != null && _selected.contains(track.id),
-                        onLongPress: track == null
-                            ? null
-                            : () => setState(() {
-                                _selecting = true;
-                                _selected.add(track.id);
-                              }),
-                        trailing: trend.isEmpty
-                            ? null
-                            : Text(
-                                trend,
-                                style: LargeScreenType.rowMeta(context)
-                                    .copyWith(
-                                      fontSize: 14,
-                                      color: trend.startsWith('+')
-                                          ? AppleColors.systemGreen
-                                          : trend.startsWith('-')
-                                          ? AppleColors.systemRed
-                                          : null,
-                                    ),
-                              ),
-                        onTap: track == null || slot == null
-                            ? null
-                            : () {
-                                if (_selecting) {
-                                  setState(() {
-                                    if (!_selected.add(track.id)) {
-                                      _selected.remove(track.id);
-                                    }
-                                  });
-                                } else {
-                                  widget.state.playQueue(
-                                    playable,
-                                    startIndex: slot,
-                                  );
-                                }
-                              },
-                      );
-                    },
-                  );
-                },
+              SliverPadding(
+                padding: EdgeInsets.symmetric(horizontal: inset),
+                sliver: ListenableBuilder(
+                  listenable: widget.state,
+                  builder: (context, _) {
+                    final indicatorAt = CurrentTrackIndicator.forList(
+                      widget.state,
+                      playable,
+                    );
+                    return SliverList.builder(
+                      itemCount: entries.length,
+                      itemBuilder: (BuildContext context, int index) {
+                        final ChartEntry entry = entries[index];
+                        final Track? track = entry.track;
+                        final slot = slots[index];
+                        final String trend = entry.changeLabel ?? '';
+                        return LargeScreenTrackRow(
+                          index: index,
+                          rank: entry.rank > 0 ? entry.rank : index + 1,
+                          title: entry.title,
+                          artist: entry.artist,
+                          imageUrl: entry.coverUrl ?? track?.coverUrl,
+                          currentIndicator: slot == null
+                              ? null
+                              : indicatorAt(slot),
+                          selectionMode: _selecting,
+                          selected:
+                              track != null && _selected.contains(track.id),
+                          onLongPress: track == null
+                              ? null
+                              : () => setState(() {
+                                  _selecting = true;
+                                  _selected.add(track.id);
+                                }),
+                          trailing: trend.isEmpty
+                              ? null
+                              : Text(
+                                  trend,
+                                  style: LargeScreenType.rowMeta(context)
+                                      .copyWith(
+                                        fontSize: 14,
+                                        color: trend.startsWith('+')
+                                            ? AppleColors.systemGreen
+                                            : trend.startsWith('-')
+                                            ? AppleColors.systemRed
+                                            : null,
+                                      ),
+                                ),
+                          onTap: track == null || slot == null
+                              ? null
+                              : () {
+                                  if (_selecting) {
+                                    setState(() {
+                                      if (!_selected.add(track.id)) {
+                                        _selected.remove(track.id);
+                                      }
+                                    });
+                                  } else {
+                                    widget.state.playQueue(
+                                      playable,
+                                      startIndex: slot,
+                                    );
+                                  }
+                                },
+                        );
+                      },
+                    );
+                  },
+                ),
               ),
-            ),
-            const SliverToBoxAdapter(
-              child: SizedBox(height: LargeScreenMetrics.pageBottomInset),
-            ),
-          ],
-        ),
-        if (_selecting)
-          Positioned(
-            left: 12,
-            right: 12,
-            bottom:
-                LargeScreenMetrics.pageBottomInset +
-                MediaQuery.paddingOf(context).bottom,
-            child: TrackBatchBar(
-              selectedCount: _selected.length,
-              totalCount: playable.map((track) => track.id).toSet().length,
-              onSelectAll: () => setState(() {
-                if (_selected.length ==
-                    playable.map((track) => track.id).toSet().length) {
-                  _selected.clear();
-                } else {
-                  _selected.addAll(playable.map((track) => track.id));
-                }
-              }),
-              onDownload:
-                  playable.any(
-                    (track) =>
-                        _selected.contains(track.id) && track.isServiceTrack,
-                  )
-                  ? () => unawaited(
-                      downloadTracks(
-                        context,
-                        widget.state,
-                        playable
-                            .where((track) => _selected.contains(track.id))
-                            .toList(),
-                        folderName: _chart.title,
-                      ),
-                    )
-                  : null,
-              onClose: () => setState(() {
-                _selecting = false;
-                _selected.clear();
-              }),
-            ),
+              const SliverToBoxAdapter(
+                child: SizedBox(height: LargeScreenMetrics.pageBottomInset),
+              ),
+            ],
           ),
-      ],
+          if (_selecting)
+            Positioned(
+              left: 12,
+              right: 12,
+              bottom:
+                  LargeScreenMetrics.pageBottomInset +
+                  MediaQuery.paddingOf(context).bottom,
+              child: TrackBatchBar(
+                selectedCount: _selected.length,
+                totalCount: playable.map((track) => track.id).toSet().length,
+                onSelectAll: () => setState(() {
+                  if (_selected.length ==
+                      playable.map((track) => track.id).toSet().length) {
+                    _selected.clear();
+                  } else {
+                    _selected.addAll(playable.map((track) => track.id));
+                  }
+                }),
+                onDownload:
+                    playable.any(
+                      (track) =>
+                          _selected.contains(track.id) && track.isServiceTrack,
+                    )
+                    ? () => unawaited(
+                        downloadTracks(
+                          context,
+                          widget.state,
+                          playable
+                              .where((track) => _selected.contains(track.id))
+                              .toList(),
+                          folderName: _chart.title,
+                        ),
+                      )
+                    : null,
+                onClose: () => setState(() {
+                  _selecting = false;
+                  _selected.clear();
+                }),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }

@@ -102,7 +102,7 @@ for (const button of keyBar.querySelectorAll('button')) {
   };
 }
 
-async function installedImage() {
+async function installedImage(digest = params.get('image')) {
   return new Promise((resolve, reject) => {
     const open = indexedDB.open('lazer-console-images-v1', 1);
     open.onupgradeneeded = () => open.result.createObjectStore('images');
@@ -110,7 +110,7 @@ async function installedImage() {
     open.onsuccess = () => {
       const db = open.result;
       const tx = db.transaction('images');
-      const request = tx.objectStore('images').get(params.get('id') + '/' + params.get('image'));
+      const request = tx.objectStore('images').get(params.get('id') + '/' + digest);
       tx.oncomplete = () => { db.close(); resolve(request.result); };
       tx.onabort = () => { db.close(); reject(tx.error); };
     };
@@ -121,6 +121,7 @@ async function imageBytes() {
   if (!compressed) {
     const inline = el('machine-image').textContent.trim();
     if (inline) {
+      el('machine-image').dataset.native = '1';
       compressed = Uint8Array.from(atob(inline), c => c.charCodeAt(0));
       el('machine-image').textContent = '';
     } else {
@@ -147,6 +148,51 @@ async function imageBytes() {
     throw Error(tr('Kernel image does not match the installed console engine.', '内核镜像与当前控制台引擎不匹配。'));
   return bytes;
 }
+async function diskMachine(options) {
+  const native = !!el('machine-image').dataset.native;
+  const seed = native ? null : await installedImage(params.get('disk'));
+  if (!native && !seed) throw Error(tr('Reimport the Linux disk package.', '请重新导入含系统盘的 Linux 插件。'));
+  const workerUrl = native ? location.pathname + '/disk-worker.js' : new URL('disk-worker.js', location.href);
+  const worker = new Worker(workerUrl, {type:'module'});
+  let ready, failed, ended, stopFailed;
+  const started = new Promise((resolve, reject) => { ready = resolve; failed = reject; });
+  const exited = new Promise(resolve => { ended = resolve; });
+  function finish(result) {
+    worker.terminate();
+    window.removeEventListener('pagehide', leave);
+    ended(result);
+  }
+  function leave() { finish({reason:'closed'}); }
+  function fault(message) { failed(Error(message)); finish({reason:message}); }
+  window.addEventListener('pagehide', leave, {once:true});
+  worker.onerror = event => fault(event.message || 'Disk worker failed');
+  worker.onmessage = ({data}) => {
+    switch (data.type) {
+      case 'ready': ready(); break;
+      case 'output': options.onOutput(data.bytes); break;
+      case 'exit': finish(data.result); break;
+      case 'error': fault(data.message); break;
+      case 'stop-error': stopFailed?.(Error(data.message)); break;
+    }
+  };
+  worker.postMessage({
+    type:'boot', kernel:options.kernel, cpus:options.cpus, memoryMiB:options.memoryMiB,
+    consoleSize:options.consoleSize, id:params.get('id'), seed,
+    diskURL:native ? location.origin + location.pathname + '/disk' : null,
+  }, seed ? [options.kernel.buffer, seed.buffer] : [options.kernel.buffer]);
+  await started;
+  return {
+    memoryMiB:options.memoryMiB, stats:() => ({cpus:options.cpus}), exited,
+    write:value => worker.postMessage({type:'input', value}),
+    resize:(cols, rows) => worker.postMessage({type:'resize', cols, rows}),
+    stop() {
+      const error = new Promise((_, reject) => { stopFailed = reject; });
+      worker.postMessage({type:'stop'});
+      return Promise.race([exited, error]);
+    },
+  };
+}
+
 function state(busy, running = false) {
   if (!running) clearModifiers();
   power.disabled = busy;
@@ -169,7 +215,8 @@ power.onclick = async () => {
     }
     term.reset();
     status.textContent = tr('Booting Linux…', '正在启动 Linux…');
-    const instance = await createKernel({ kernel: await imageBytes(), cpus, memoryMiB,
+    const boot = params.has('disk') ? diskMachine : createKernel;
+    const instance = await boot({ kernel: await imageBytes(), cpus, memoryMiB,
       memoryFallbackMiB: [], worker: true, vsock: false, signal: controller.signal,
       consoleSize: { cols: term.cols, rows: term.rows }, onOutput: bytes => term.write(bytes) });
     if (instance.stats().cpus !== cpus || instance.memoryMiB !== memoryMiB) {
@@ -201,8 +248,10 @@ async function prepare() {
     for (const option of cores.options) option.disabled = option.value !== '1';
     cores.value = '1';
   }
-  status.textContent = blocker ? tr('One CPU available · ', '当前可用 1 核 · ') + blocker : tr('Temporary shell · files are discarded on stop or close',
-    '临时系统 · 停止或关闭控制台将清除客机文件');
+  const storage = params.has('disk')
+    ? tr('Alpine Linux · 128 MiB persistent system disk', 'Alpine Linux · 128 MiB 持久系统盘')
+    : tr('Temporary shell · files are discarded on stop or close', '临时系统 · 停止或关闭控制台将清除客机文件');
+  status.textContent = blocker ? storage + ' · ' + blocker : storage;
   state(false);
 }
 prepare().catch(error => { status.textContent = error.message; });

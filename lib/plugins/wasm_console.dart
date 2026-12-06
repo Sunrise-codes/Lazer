@@ -17,8 +17,20 @@ void validateConsoleImage(Uint8List? image) {
   }
 }
 
+const maxConsoleDiskBytes = 6 * 1024 * 1024;
+const consoleDiskCapacity = 128 * 1024 * 1024;
+
+void validateConsoleDisk(Uint8List? bytes, String digest) {
+  if (bytes == null ||
+      bytes.length > maxConsoleDiskBytes ||
+      sha256.convert(bytes).toString() != digest) {
+    throw const FormatException('Invalid Linux system disk image');
+  }
+}
+
 class WasmConsoleSpec {
-  const WasmConsoleSpec(this.cpus, this.memoryMiB);
+  const WasmConsoleSpec(this.cpus, this.memoryMiB, [this.diskSha256]);
+  final String? diskSha256;
   final int cpus;
   final int memoryMiB;
 
@@ -33,12 +45,17 @@ class WasmConsoleSpec {
         !const [128, 256, 512, 1024, 2048].contains(spec['memoryMiB'])) {
       throw const FormatException('Invalid Wasm console description');
     }
-    return WasmConsoleSpec(spec['cpus'] as int, spec['memoryMiB'] as int);
+    return WasmConsoleSpec(
+      spec['cpus'] as int,
+      spec['memoryMiB'] as int,
+      manifest.consoleDiskSha256,
+    );
   }
 
   String fragment(String id, String language) => Uri(
     queryParameters: {
       'id': id,
+      if (diskSha256 != null) 'disk': diskSha256!,
       'image': wasmConsoleImageSha256,
       'cpus': cpus.toString(),
       'memoryMiB': memoryMiB.toString(),

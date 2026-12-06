@@ -140,7 +140,11 @@ end }
       PluginManifest.fromJson(<String, dynamic>{
         ...source.toJson(),
         'runtime': 'lua',
+        'fonts': null,
+        'textures': null,
         'consoleImage': null,
+        'consoleDisk': null,
+        'consoleDiskSha256': null,
         'entry': _entry,
         'type': 'other',
         'provider': '',

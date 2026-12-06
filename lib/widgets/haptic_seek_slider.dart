@@ -148,7 +148,11 @@ class _HapticSeekSliderState extends State<HapticSeekSlider>
           if (_focused)
             Positioned.fill(
               child: IgnorePointer(
-                child: TvFocusOutline(borderRadius: BorderRadius.circular(8 * AppleShape.scaleOf(context))),
+                child: TvFocusOutline(
+                  borderRadius: BorderRadius.circular(
+                    8 * AppleShape.scaleOf(context),
+                  ),
+                ),
               ),
             ),
         ],

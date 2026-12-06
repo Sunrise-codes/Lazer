@@ -82,6 +82,8 @@ EdgeInsets tvSafeInsets(BuildContext context) => largeScreenModeOf(context)
     ? const EdgeInsets.fromLTRB(24, 16, 24, 16)
     : EdgeInsets.zero;
 
+const Duration kTvAutoImmersiveTimeout = Duration(seconds: 30);
+
 /// Focuses [node] and scrolls its ancestors just enough to show it.
 ///
 /// Flutter's default traversal callback aligns the target to the edge of the

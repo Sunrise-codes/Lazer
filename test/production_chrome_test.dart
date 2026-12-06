@@ -54,6 +54,7 @@ class _RootState extends AppState {
 }
 
 class _DelayedSkinManager extends PluginManager {
+  final priority = Completer<void>();
   final restored = Completer<void>();
   final plugin = InstalledPlugin(
     PluginManifest.fromJson({
@@ -68,6 +69,9 @@ class _DelayedSkinManager extends PluginManager {
 
   @override
   List<InstalledPlugin> get plugins => [plugin];
+
+  @override
+  Future<void> restoreStartupPlugins() => priority.future;
 
   @override
   Future<void> restore() => restored.future;
@@ -122,7 +126,8 @@ void main() {
     variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );
 
-  testWidgets('an upgraded skin reaches the first visible frame', (
+  for (final lateSkin in [false, true]) {
+  testWidgets('an upgraded ${lateSkin ? "deferred" : "priority"} skin reaches the first visible frame', (
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({
@@ -146,18 +151,30 @@ void main() {
     expect(binding.sendFramesToEngine, isFalse);
     await tester.pump(const Duration(milliseconds: 35));
     expect(binding.sendFramesToEngine, isFalse);
+    if (lateSkin) {
+      manager.priority.complete();
+      await tester.pump();
+      expect(binding.sendFramesToEngine, isFalse);
+      expect(prefs.getString('lazer_theme_skin'), 'test.skin');
+    }
     manager.plugin.theme = const LazerThemeTokens(
       id: 'test.skin',
       name: 'Test skin',
     );
-    manager.restored.complete();
+    if (lateSkin) {
+      manager.restored.complete();
+    } else {
+      manager.priority.complete();
+    }
     await tester.pump();
     await tester.pump();
     expect(binding.sendFramesToEngine, isTrue);
     final app = tester.widget<MaterialApp>(find.byType(MaterialApp));
     expect(app.theme!.extension<LazerThemeTokens>()!.id, 'test.skin');
+    expect(manager.restored.isCompleted, lateSkin);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+  }
 
   testWidgets('first launch and Lua open the same welcome page', (
     tester,
