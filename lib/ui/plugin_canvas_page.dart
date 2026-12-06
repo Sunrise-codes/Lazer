@@ -880,6 +880,8 @@ class _PluginCanvasState extends State<PluginCanvasPage>
                             ),
                             assets: images,
                             textures: textures?.images ?? const {},
+                            spriteTextures:
+                                textures?.spriteTextures ?? const {},
                             fontFamilies: fontFamilies,
                             coverUrl: player.current?.coverUrl,
                             onAction: _action,

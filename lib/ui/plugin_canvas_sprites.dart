@@ -131,34 +131,34 @@ class PluginCanvasTextures {
     ui.Image source,
     Object format,
   ) async {
+    final tileLayout = format is List
+        ? PluginSpriteTileLayout.parse(format, source)
+        : null;
+    if (format is List && tileLayout == null) return null;
     final width = source.width;
     final height = switch (format) {
       int value when value > 0 && value + (value + 2) ~/ 3 == source.height =>
         value,
-      List value
-          when value.length == 3 &&
-              value.every((item) => item is int && item > 0) =>
-        value[1] as int,
+      List _ when tileLayout != null => tileLayout.height,
       _ => 0,
     };
-    final logicalWidth = switch (format) {
-      List value when value.length == 3 => value[0] as int,
-      _ => width,
-    };
+    final logicalWidth = tileLayout?.width ?? width;
     if (logicalWidth <= 0 ||
         height <= 0 ||
         logicalWidth * height > 4 * 1024 * 1024) {
       return null;
     }
-    final pixels = await source.toByteData(format: ui.ImageByteFormat.rawRgba);
+    final pixels = await source.toByteData(
+      format: ui.ImageByteFormat.rawStraightRgba,
+    );
     if (pixels == null) return null;
     final input = pixels.buffer.asUint8List(
       pixels.offsetInBytes,
       pixels.lengthInBytes,
     );
     final output = Uint8List(logicalWidth * height * 4);
-    final formatList = format is List ? format : null;
-    final edge = formatList == null ? 0 : formatList[2] as int;
+    final formatList = tileLayout == null ? null : format as List;
+    final edge = tileLayout?.edge ?? 0;
     final tileColumns = formatList == null
         ? 0
         : (logicalWidth + edge - 1) ~/ edge;
