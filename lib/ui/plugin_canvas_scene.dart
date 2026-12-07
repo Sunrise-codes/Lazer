@@ -8,9 +8,163 @@ import 'plugin_canvas_artwork.dart';
 import 'plugin_canvas_pixels.dart';
 import 'plugin_canvas_sprites.dart';
 
+class _SceneListStart {
+  const _SceneListStart(this.length);
+
+  final int length;
+}
+
+class _SceneListEnd {
+  const _SceneListEnd();
+}
+
+const _sceneListEnd = _SceneListEnd();
+
+class _SceneLayerSnapshot {
+  _SceneLayerSnapshot(List layer) : _values = _flatten(layer);
+
+  final List<Object?> _values;
+
+  static List<Object?> _flatten(List layer) {
+    final values = <Object?>[];
+    final pending = <Object?>[layer];
+    while (pending.isNotEmpty) {
+      final value = pending.removeLast();
+      if (value is List) {
+        values.add(_SceneListStart(value.length));
+        pending.add(_sceneListEnd);
+        for (var index = value.length - 1; index >= 0; index--) {
+          pending.add(value[index]);
+        }
+      } else {
+        values.add(value);
+      }
+    }
+    return List<Object?>.unmodifiable(values);
+  }
+
+  bool matches(List layer) {
+    var position = 0;
+    final pending = <Object?>[layer];
+    while (pending.isNotEmpty) {
+      final value = pending.removeLast();
+      if (value is List) {
+        if (position >= _values.length) return false;
+        final token = _values[position];
+        if (token is! _SceneListStart || token.length != value.length) {
+          return false;
+        }
+        position++;
+        pending.add(_sceneListEnd);
+        for (var index = value.length - 1; index >= 0; index--) {
+          pending.add(value[index]);
+        }
+        continue;
+      }
+      if (position >= _values.length) return false;
+      final expected = _values[position++];
+      if (value is _SceneListEnd) {
+        if (!identical(expected, _sceneListEnd)) return false;
+      } else if (value != expected) {
+        return false;
+      }
+    }
+    return position == _values.length;
+  }
+}
+
+class _SceneLayerCacheEntry {
+  _SceneLayerCacheEntry({
+    required this.layer,
+    required this.textureImages,
+    required this.rasterScale,
+    required this.vertexGrid,
+    required this.coverUrl,
+    required this.coverProvider,
+    required this.artworkSource,
+    required this.widget,
+  });
+
+  final _SceneLayerSnapshot layer;
+  final List<ui.Image?> textureImages;
+  final double rasterScale, vertexGrid;
+  final String? coverUrl;
+  final ImageProvider? coverProvider;
+  final PluginArtworkSource? artworkSource;
+  final Widget widget;
+}
+
+class _SceneLayerCache {
+  final _entries = <int, _SceneLayerCacheEntry>{};
+  final _active = <int>{};
+
+  void begin() => _active.clear();
+
+  Widget? lookup({
+    required int index,
+    required List layer,
+    required List<ui.Image?> textureImages,
+    required double rasterScale,
+    required double vertexGrid,
+    required String? coverUrl,
+    required ImageProvider? coverProvider,
+    required PluginArtworkSource? artworkSource,
+  }) {
+    _active.add(index);
+    final entry = _entries[index];
+    if (entry == null ||
+        !entry.layer.matches(layer) ||
+        !_sameImages(entry.textureImages, textureImages) ||
+        entry.rasterScale != rasterScale ||
+        entry.vertexGrid != vertexGrid ||
+        entry.coverUrl != coverUrl ||
+        entry.coverProvider != coverProvider ||
+        !identical(entry.artworkSource, artworkSource)) {
+      return null;
+    }
+    return entry.widget;
+  }
+
+  void store({
+    required int index,
+    required List layer,
+    required List<ui.Image?> textureImages,
+    required double rasterScale,
+    required double vertexGrid,
+    required String? coverUrl,
+    required ImageProvider? coverProvider,
+    required PluginArtworkSource? artworkSource,
+    required Widget widget,
+  }) {
+    _active.add(index);
+    _entries[index] = _SceneLayerCacheEntry(
+      layer: _SceneLayerSnapshot(layer),
+      textureImages: List<ui.Image?>.unmodifiable(textureImages),
+      rasterScale: rasterScale,
+      vertexGrid: vertexGrid,
+      coverUrl: coverUrl,
+      coverProvider: coverProvider,
+      artworkSource: artworkSource,
+      widget: widget,
+    );
+  }
+
+  static bool _sameImages(List<ui.Image?> left, List<ui.Image?> right) {
+    if (left.length != right.length) return false;
+    for (var index = 0; index < left.length; index++) {
+      if (!identical(left[index], right[index])) return false;
+    }
+    return true;
+  }
+
+  void end() {
+    _entries.removeWhere((index, _) => !_active.contains(index));
+  }
+}
+
 /// A plugin composes positioned images, labels and controls in its logical
 /// coordinate system. Artwork refers to the current song via a host-owned slot.
-class PluginCanvasScene extends StatelessWidget {
+class PluginCanvasScene extends StatefulWidget {
   const PluginCanvasScene({
     super.key,
     required this.layers,
@@ -46,6 +200,9 @@ class PluginCanvasScene extends StatelessWidget {
   final Widget mesh;
   final ValueChanged<String> onAction;
 
+  @override
+  State<PluginCanvasScene> createState() => _PluginCanvasSceneState();
+
   static double _number(
     dynamic value,
     double fallback,
@@ -70,6 +227,29 @@ class PluginCanvasScene extends StatelessWidget {
 
   static FontWeight _weight(Object? value, double fallback) =>
       FontWeight.values[(_number(value, fallback, 100, 900) / 100).round() - 1];
+
+  Widget _buildScene(BuildContext context, _SceneLayerCache cache) {
+    if (_canLoadArtwork &&
+        layers
+            .whereType<List>()
+            .take(512)
+            .any(
+              (v) =>
+                  v.length > 8 && v[0] == 'artwork' && v[8] == 'sampled' ||
+                  v.length > 7 && v[0] == 'mappedArtwork' && v[7] is List ||
+                  v.length > 8 &&
+                      v[0] == 'composite' &&
+                      v[8] is List &&
+                      (v[8] as List).length == 3,
+            )) {
+      return PluginArtworkLoader(
+        provider:
+            coverProvider ?? ArtworkImage.forSize(coverUrl!, logicalEdge: 1024),
+        builder: (source) => _stack(context, source, cache),
+      );
+    }
+    return _stack(context, null, cache);
+  }
 
   static LinearGradient? _gradient(dynamic value) {
     if (value is! List ||
@@ -180,6 +360,38 @@ class PluginCanvasScene extends StatelessWidget {
     return painters.isEmpty ? null : PluginSpriteBatchPainter(painters);
   }
 
+  List<ui.Image?> _cacheTextureImages(List v) {
+    if (v.first == 'tileMasks') {
+      return [v.length > 1 && v[1] is String ? textures[v[1] as String] : null];
+    }
+    if (v.first != 'composite') return const [];
+    final result = <ui.Image?>[
+      v.length > 1 && v[1] is String ? textures[v[1] as String] : null,
+      v.length > 3 && v[3] is String ? textures[v[3] as String] : null,
+    ];
+    final mapping = v.length > 8 && v[8] is List ? v[8] as List : null;
+    if (mapping != null) {
+      for (final index in [0, 1, 4]) {
+        final name = index < mapping.length ? mapping[index] : null;
+        if (name is String) result.add(textures[name]);
+      }
+    }
+    return result;
+  }
+
+  PluginArtworkSource? _cacheArtworkSource(
+    List v,
+    PluginArtworkSource? source,
+  ) {
+    if (v.first != 'composite' ||
+        v.length <= 8 ||
+        v[8] is! List ||
+        (v[8] as List).length != 3) {
+      return null;
+    }
+    return source;
+  }
+
   List<PluginSpriteBatchPainter> _gpuBatchRuns(List v) {
     final result = <PluginSpriteBatchPainter>[];
     var group = <PluginSpritePainter>[];
@@ -268,8 +480,44 @@ class PluginCanvasScene extends StatelessWidget {
     );
   }
 
-  Widget? _layer(BuildContext context, List v, PluginArtworkSource? source) {
+  Widget? _layer(
+    BuildContext context,
+    List v,
+    PluginArtworkSource? source,
+    int index,
+    _SceneLayerCache cache,
+  ) {
     if (v.isEmpty) return null;
+    final cacheable = v.first == 'composite' || v.first == 'tileMasks';
+    if (cacheable) {
+      final cached = cache.lookup(
+        index: index,
+        layer: v,
+        textureImages: _cacheTextureImages(v),
+        rasterScale: rasterScale,
+        vertexGrid: vertexGrid,
+        coverUrl: coverUrl,
+        coverProvider: coverProvider,
+        artworkSource: _cacheArtworkSource(v, source),
+      );
+      if (cached != null) return cached;
+    }
+    Widget? cacheStatic(Widget? widget) {
+      if (widget == null || !cacheable) return widget;
+      cache.store(
+        index: index,
+        layer: v,
+        textureImages: _cacheTextureImages(v),
+        rasterScale: rasterScale,
+        vertexGrid: vertexGrid,
+        coverUrl: coverUrl,
+        coverProvider: coverProvider,
+        artworkSource: _cacheArtworkSource(v, source),
+        widget: widget,
+      );
+      return widget;
+    }
+
     if (v.first == 'glyphs' && v.length == 4) {
       final atlas = textures[v[1]];
       if (atlas == null) return null;
@@ -302,17 +550,25 @@ class PluginCanvasScene extends StatelessWidget {
       final item = mapping is List
           ? _mappedArtwork(mapping, source, builder: composite)
           : null;
-      return Positioned.fill(
-        child: IgnorePointer(child: item ?? composite(null)),
+      return cacheStatic(
+        Positioned.fill(
+          child: RepaintBoundary(
+            child: IgnorePointer(child: item ?? composite(null)),
+          ),
+        ),
       );
     }
     if (v.first == 'tileMasks' && v.length == 5) {
       final atlas = textures[v[1]];
       if (atlas == null) return null;
-      return Positioned.fill(
-        child: IgnorePointer(
-          child: PluginPixelLayer(
-            painter: PluginCanvasPixels.masks(v, atlas, vertexGrid),
+      return cacheStatic(
+        Positioned.fill(
+          child: RepaintBoundary(
+            child: IgnorePointer(
+              child: PluginPixelLayer(
+                painter: PluginCanvasPixels.masks(v, atlas, vertexGrid),
+              ),
+            ),
           ),
         ),
       );
@@ -538,7 +794,12 @@ class PluginCanvasScene extends StatelessWidget {
       coverProvider is ArtworkImage ||
       coverProvider == null && (coverUrl?.isNotEmpty ?? false);
 
-  Widget _stack(BuildContext context, PluginArtworkSource? source) {
+  Widget _stack(
+    BuildContext context,
+    PluginArtworkSource? source,
+    _SceneLayerCache cache,
+  ) {
+    cache.begin();
     var children = <Widget>[];
     final runs = <PluginSamplePainter>[];
     void resolveSamples() {
@@ -556,7 +817,9 @@ class PluginCanvasScene extends StatelessWidget {
       runs.clear();
     }
 
+    var index = 0;
     for (final v in layers.whereType<List>().take(512)) {
+      final layerIndex = index++;
       if (v.length > 8 &&
           v[0] == 'artwork' &&
           v[8] == 'sampled' &&
@@ -608,33 +871,20 @@ class PluginCanvasScene extends StatelessWidget {
         }
       }
       resolveSamples();
-      if (_layer(context, v, source) case final child?) children.add(child);
+      if (_layer(context, v, source, layerIndex, cache) case final child?) {
+        children.add(child);
+      }
     }
     resolveSamples();
-    return Stack(fit: StackFit.expand, children: children);
+    final result = Stack(fit: StackFit.expand, children: children);
+    cache.end();
+    return result;
   }
+}
+
+class _PluginCanvasSceneState extends State<PluginCanvasScene> {
+  final _cache = _SceneLayerCache();
 
   @override
-  Widget build(BuildContext context) {
-    if (_canLoadArtwork &&
-        layers
-            .whereType<List>()
-            .take(512)
-            .any(
-              (v) =>
-                  v.length > 8 && v[0] == 'artwork' && v[8] == 'sampled' ||
-                  v.length > 7 && v[0] == 'mappedArtwork' && v[7] is List ||
-                  v.length > 8 &&
-                      v[0] == 'composite' &&
-                      v[8] is List &&
-                      (v[8] as List).length == 3,
-            )) {
-      return PluginArtworkLoader(
-        provider:
-            coverProvider ?? ArtworkImage.forSize(coverUrl!, logicalEdge: 1024),
-        builder: (source) => _stack(context, source),
-      );
-    }
-    return _stack(context, null);
-  }
+  Widget build(BuildContext context) => widget._buildScene(context, _cache);
 }

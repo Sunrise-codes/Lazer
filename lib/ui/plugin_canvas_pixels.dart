@@ -4,6 +4,18 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
+bool _deepCanvasValueEquals(Object? left, Object? right) {
+  if (identical(left, right)) return true;
+  if (left is List && right is List) {
+    if (left.length != right.length) return false;
+    for (var index = 0; index < left.length; index++) {
+      if (!_deepCanvasValueEquals(left[index], right[index])) return false;
+    }
+    return true;
+  }
+  return left == right;
+}
+
 /// Built-in canvas programs. Plugin packages supply only textures and numbers.
 abstract final class PluginCanvasPixels {
   static const gpuBatchVersion = 1;
@@ -13,6 +25,7 @@ abstract final class PluginCanvasPixels {
       defaultTargetPlatform == TargetPlatform.windows;
   static final _programs = <String, ui.FragmentProgram>{};
   static final _loads = <String, Future<void>>{};
+  static bool _allProgramsLoaded = false;
   static const _assets = {
     'composite': 'shaders/canvas_composite.frag',
     'tileMasks': 'shaders/canvas_tile_mask.frag',
@@ -24,13 +37,15 @@ abstract final class PluginCanvasPixels {
   static ui.FragmentProgram? get spritePlanes => _programs['spritePlanes'];
   static ui.FragmentProgram? get sampleRing => _programs['sampleRing'];
 
+  static bool isSpriteCoverageLayer(List layer) =>
+      layer.length == 6 && layer[0] == 'sprites' && layer[5] == 'msaa4' ||
+      layer.length == 7 &&
+          layer[0] == 'sprites' &&
+          layer[5] == 'msaa4' &&
+          layer[6] == 'tl-br';
+
   static bool usesSpriteSamples(List layer) {
-    if ((layer.length != 6 && !(layer.length == 7 && layer[6] == 'tl-br')) ||
-        layer[0] != 'sprites' ||
-        layer[5] != 'msaa4') {
-      return false;
-    }
-    return !useGpuFastPath;
+    return isSpriteCoverageLayer(layer) && !useGpuFastPath;
   }
 
   static bool isGpuBatch(List layer) =>
@@ -58,6 +73,7 @@ abstract final class PluginCanvasPixels {
   }
 
   static Future<void> prepare(Object? layers) async {
+    if (_allProgramsLoaded) return;
     if (layers is! List) return;
     final drawable = _drawableLayers(layers).take(2048).toList();
     final needed = {
@@ -92,6 +108,9 @@ abstract final class PluginCanvasPixels {
           .whenComplete(() {
             _loads.remove(name);
           }));
+    }
+    if (_assets.keys.every(_programs.containsKey)) {
+      _allProgramsLoaded = true;
     }
   }
 
@@ -675,7 +694,7 @@ class _CompositePainter extends PluginPixelPainter {
       opacity != old.opacity ||
       rasterScale != old.rasterScale ||
       grid != old.grid ||
-      projection != old.projection;
+      !_deepCanvasValueEquals(projection, old.projection);
 }
 
 class _MaskPainter extends PluginPixelPainter {
@@ -763,6 +782,6 @@ class _MaskPainter extends PluginPixelPainter {
       atlas != old.atlas ||
       header != old.header ||
       tile != old.tile ||
-      masks != old.masks ||
+      !_deepCanvasValueEquals(masks, old.masks) ||
       grid != old.grid;
 }

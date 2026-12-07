@@ -101,30 +101,57 @@ class PluginCanvasTextures {
 
   Future<void> _prepareSpriteTextures(Object? layers, int epoch) async {
     final pending = <(String, ui.Image, Object)>[];
-    for (final layer in _spriteLayers(layers)) {
-      if (layer.length < 5 ||
-          layer[1] is! String ||
-          layer[4] is! int && layer[4] is! List) {
-        continue;
+    final requested = <String>[];
+    void discardPending() {
+      for (final (_, image, _) in pending) {
+        image.dispose();
       }
-      final name = layer[1] as String;
-      final format = layer[4];
-      final key = spriteKey(name, format);
-      if (spriteTextures.containsKey(key)) {
-        continue;
+      pending.clear();
+      for (final key in requested) {
+        _spriteRequests.remove(key);
       }
-      final source = images[name];
-      if (source == null) continue;
-      if (!_spriteRequests.add(key)) continue;
-      final resolved = await _resolveSpriteTexture(source, format);
+    }
+
+    try {
+      for (final layer in _spriteLayers(layers)) {
+        if (PluginCanvasPixels.isSpriteCoverageLayer(layer) ||
+            layer.length < 5 ||
+            layer[1] is! String ||
+            layer[4] is! int && layer[4] is! List) {
+          continue;
+        }
+        final name = layer[1] as String;
+        final format = layer[4];
+        final key = spriteKey(name, format);
+        if (spriteTextures.containsKey(key)) {
+          continue;
+        }
+        final source = images[name];
+        if (source == null) continue;
+        if (!_spriteRequests.add(key)) continue;
+        requested.add(key);
+        final resolved = await _resolveSpriteTexture(source, format);
+        if (epoch != _epoch) {
+          resolved?.dispose();
+          discardPending();
+          return;
+        }
+        if (resolved == null) {
+          _spriteRequests.remove(key);
+          continue;
+        }
+        pending.add((key, resolved, format));
+      }
       if (epoch != _epoch) {
-        resolved?.dispose();
+        discardPending();
         return;
       }
-      if (resolved != null) pending.add((key, resolved, format));
-    }
-    for (final (key, image, _) in pending) {
-      spriteTextures[key] = image;
+      for (final (key, image, _) in pending) {
+        spriteTextures[key] = image;
+      }
+    } catch (_) {
+      discardPending();
+      rethrow;
     }
   }
 
@@ -236,9 +263,9 @@ class PluginCanvasTextures {
         );
         final alpha = coverageAt(x, y);
         final offset = (y * logicalWidth + x) * 4;
-        output[offset] = red * alpha ~/ 255;
-        output[offset + 1] = green * alpha ~/ 255;
-        output[offset + 2] = blue * alpha ~/ 255;
+        output[offset] = (red * alpha + 127) ~/ 255;
+        output[offset + 1] = (green * alpha + 127) ~/ 255;
+        output[offset + 2] = (blue * alpha + 127) ~/ 255;
         output[offset + 3] = alpha;
       }
     }
@@ -263,7 +290,12 @@ class PluginCanvasTextures {
   }
 
   Future<void> load(Map<String, Uint8List> files) async {
+    _epoch++;
+    final retiredSprites = spriteTextures.values.toSet().toList();
+    spriteTextures.clear();
+    _spriteRequests.clear();
     final decoded = Map<Uint8List, ui.Image>.identity();
+    final replaced = <ui.Image>[];
     try {
       for (final entry in files.entries) {
         var image = decoded[entry.value];
@@ -276,11 +308,26 @@ class PluginCanvasTextures {
             codec.dispose();
           }
         }
+        final previous = images[entry.key];
+        if (previous != null && !identical(previous, image)) {
+          replaced.add(previous);
+        }
         images[entry.key] = image;
       }
     } catch (_) {
       dispose();
       rethrow;
+    }
+    if (retiredSprites.isNotEmpty) {
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        for (final image in retiredSprites) {
+          image.dispose();
+        }
+      });
+    }
+    final stillUsed = images.values.toSet();
+    for (final image in replaced.toSet()) {
+      if (!stillUsed.contains(image)) image.dispose();
     }
   }
 
