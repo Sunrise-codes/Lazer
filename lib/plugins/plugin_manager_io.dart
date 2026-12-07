@@ -631,7 +631,6 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
       );
       for (final item in items) {
         if (_disposed) return;
-        if (item is! Directory) continue;
         final name = p.basename(item.path);
         if (name.startsWith('.')) {
           if (name.startsWith('.uninstalled-')) {
@@ -781,8 +780,9 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
         runtime != null &&
         _plugins.contains(plugin) &&
         identical(runtime, plugin.runtime);
-    if (busy || spec == null || !active())
+    if (busy || spec == null || !active()) {
       throw StateError('Console is inactive');
+    }
     final image = File(
       p.join((await root).path, plugin.manifest.id, wasmConsoleImageName),
     );
@@ -824,8 +824,9 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
       }
       // Bound the read itself, even if the file grows after the size check.
       final bytes = await handle.read(size + 1);
-      if (bytes.length != size)
+      if (bytes.length != size) {
         throw const FormatException('Plugin file changed');
+      }
       return bytes;
     } finally {
       await handle.close();
@@ -866,8 +867,9 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
       // setNetworkPermission stores this empty marker beside the manifest.
       if (name == '.network-enabled' &&
           manifest.domains.isNotEmpty &&
-          await file.length() == 0)
+          await file.length() == 0) {
         continue;
+      }
       if (!isAllowedPluginFile(manifest, name)) {
         throw const FormatException('Unexpected installed plugin file');
       }
@@ -898,20 +900,25 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
         if (isFont) validateFontFile(bytes!);
         if (isTexture) {
           pixels += canvasTexturePixels(bytes!);
-          if (pixels > maxCanvasTexturePixels)
+          if (pixels > maxCanvasTexturePixels) {
             throw const FormatException('Too many canvas texture pixels');
+          }
         }
         pageFiles![name] = bytes!;
       }
     }
-    if (missingFonts.isNotEmpty)
+    if (missingFonts.isNotEmpty) {
       throw FormatException('Missing plugin font: ${missingFonts.first}');
-    if (missingTextures.isNotEmpty)
+    }
+    if (missingTextures.isNotEmpty) {
       throw FormatException('Missing plugin texture: ${missingTextures.first}');
-    if (manifest.consoleDisk != null && !hasDisk)
+    }
+    if (manifest.consoleDisk != null && !hasDisk) {
       throw const FormatException('Missing system disk');
-    if (manifest.consoleImage != null && !hasImage)
+    }
+    if (manifest.consoleImage != null && !hasImage) {
       throw const FormatException('Missing console image');
+    }
     if (module == null) throw const FormatException('缺少插件入口。');
     validateWasmModuleBytes(module);
     return module;
@@ -1693,8 +1700,9 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
   Future<void> setNetworkPermission(String id, bool granted) async {
     if (busy) throw const PluginException('正在处理插件，请稍候。');
     final plugin = _plugins.firstWhere((v) => v.manifest.id == id);
-    if (plugin.manifest.domains.isEmpty)
+    if (plugin.manifest.domains.isEmpty) {
       plugin.manifest.checkHostGrant(granted);
+    }
     if (plugin.networkGranted == granted) return;
     // A user action owns the plugin: no restart may overwrite it, and any VM
     // this call starts begins with a full restart budget.

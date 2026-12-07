@@ -100,7 +100,7 @@ Future<void> _waitFor(WidgetTester tester, Finder target, {
   final dynamic state = timeout.inSeconds < 20 ? null : tester.state(find.byType(PluginCanvasPage));
   final watch = timeout.inSeconds < 20 ? null : Timer.periodic(const Duration(seconds: 2), (_) {
 
-    print('drive time=${timer.elapsed} pumps=$pumps busy=${state.busy} clock=${state.clock.elapsed} active=${state.ticker.isActive} scheduled=${tester.binding.hasScheduledFrame} muted=${state.ticker.muted} reply=${state.worker.reply?.isCompleted} changed=${identityHashCode(state.view)} layers=${state.view["layers"]?.length} heading=${state.view["heading"]} scale=${state.canvasRasterScale} rss=${ProcessInfo.currentRss}');
+    debugPrint('drive time=${timer.elapsed} pumps=$pumps busy=${state.busy} clock=${state.clock.elapsed} active=${state.ticker.isActive} scheduled=${tester.binding.hasScheduledFrame} muted=${state.ticker.muted} reply=${state.worker.reply?.isCompleted} changed=${identityHashCode(state.view)} layers=${state.view["layers"]?.length} heading=${state.view["heading"]} scale=${state.canvasRasterScale} rss=${ProcessInfo.currentRss}');
   });
   try {
     while (target.evaluate().isEmpty && timer.elapsed < timeout) {

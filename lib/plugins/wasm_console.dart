@@ -55,7 +55,7 @@ class WasmConsoleSpec {
   String fragment(String id, String language) => Uri(
     queryParameters: {
       'id': id,
-      if (diskSha256 != null) 'disk': diskSha256!,
+      ...?(diskSha256 == null ? null : {'disk': diskSha256}),
       'image': wasmConsoleImageSha256,
       'cpus': cpus.toString(),
       'memoryMiB': memoryMiB.toString(),

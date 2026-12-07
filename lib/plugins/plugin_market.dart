@@ -12,7 +12,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../state/build_safe_notifier.dart';
 import '../updates/release_version.dart';
 import 'plugin_manager.dart';
-import 'plugin_package.dart';
 
 const defaultPluginSource = 'https://lazer.naominet.dev/plugin';
 

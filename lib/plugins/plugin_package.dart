@@ -130,12 +130,15 @@ PluginPackage decodePluginPackage(Uint8List bytes) {
   if (files.keys.any((name) => !isAllowedPluginFile(manifest, name))) {
     throw const FormatException('插件包含与运行时不匹配的文件。');
   }
-  if (manifest.consoleDiskSha256 case final digest?)
+  if (manifest.consoleDiskSha256 case final digest?) {
     validateConsoleDisk(files[manifest.consoleDisk], digest);
-  if (manifest.consoleImage != null)
+  }
+  if (manifest.consoleImage != null) {
     validateConsoleImage(files[manifest.consoleImage]);
-  if (manifest.runtime == PluginRuntimeKind.wasm)
+  }
+  if (manifest.runtime == PluginRuntimeKind.wasm) {
     validateWasmModuleBytes(module);
+  }
   if (manifest.supportsCanvas) {
     final module = files[wasmPageModuleName];
     if (module == null) throw const FormatException('Missing view.wasm');
@@ -151,8 +154,9 @@ PluginPackage decodePluginPackage(Uint8List bytes) {
     final bytes = files[path];
     if (bytes == null) throw FormatException('Missing plugin texture: $path');
     pixels += canvasTexturePixels(bytes);
-    if (pixels > maxCanvasTexturePixels)
+    if (pixels > maxCanvasTexturePixels) {
       throw const FormatException('Too many canvas texture pixels');
+    }
   }
   return PluginPackage(
     manifest,

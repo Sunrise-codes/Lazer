@@ -997,8 +997,9 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
         }
         if (plugin.enabled) {
           await _start(plugin, record);
-          if (plugin.error != null)
+          if (plugin.error != null) {
             throw const PluginException('新插件无法启动，已保留旧版本。');
+          }
         }
         await afterChange?.call();
         if (previous?.manifest.consoleImage != null &&
@@ -1133,8 +1134,9 @@ class PluginManager extends ChangeNotifier with BuildSafeNotifier {
   Future<void> setNetworkPermission(String id, bool granted) async {
     if (busy) throw const PluginException('正在处理插件，请稍候。');
     final plugin = _plugins.firstWhere((value) => value.manifest.id == id);
-    if (plugin.manifest.domains.isEmpty)
+    if (plugin.manifest.domains.isEmpty) {
       plugin.manifest.checkHostGrant(granted);
+    }
     if (plugin.networkGranted == granted) return;
     busy = true;
     _notify();

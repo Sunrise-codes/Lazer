@@ -3516,8 +3516,9 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
 
   Future<void> _restoreGatewayArtwork(List<MusicGateway> gateways) async {
     await _playbackQueueReady?.future;
-    if (!_presentationDisposed)
+    if (!_presentationDisposed) {
       await _refreshMissingArtwork(gateways: gateways);
+    }
   }
 
   Future<void> _finishPluginRestore() async {
