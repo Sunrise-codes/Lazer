@@ -19,7 +19,8 @@
 <p align="center">
   <a href=".github/workflows/build.yml"><img alt="Build workflow" src="https://img.shields.io/badge/build-GitHub%20Actions-6C8EBF"></a>
   <img alt="Flutter" src="https://img.shields.io/badge/Flutter-3.47.0-54C5F8?logo=flutter&logoColor=white">
-  <img alt="version" src="https://img.shields.io/badge/Lazer-v2.0.300-8E7CC3">
+  <img alt="version" src="https://img.shields.io/badge/Lazer-v2.1.300-8E7CC3">
+  <a href="https://github.com/Sunrise-codes/Lazer/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/Sunrise-codes/Lazer/total?style=flat-square&logo=github"></a>
   <img alt="platforms" src="https://img.shields.io/badge/Windows%20%C2%B7%20macOS%20%C2%B7%20Linux%20%C2%B7%20Android%20%C2%B7%20iOS-7FB6A4">
   <img alt="web demo" src="https://img.shields.io/badge/Web%20Demo-Vercel-000000">
   <a href="https://lazer.naominet.dev/docs"><img alt="Lua plugin docs" src="https://img.shields.io/badge/Lua%20plugin%20docs-lazer.naominet.dev%2Fdocs-F04450"></a>
