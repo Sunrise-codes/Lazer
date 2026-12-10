@@ -189,6 +189,12 @@ jobs:
       - name: Package EXE, DLLs, resources and Visual C++ runtime
         shell: pwsh
         run: ./ci/package-windows.ps1
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup --no-progress -y
+      - name: Build the Windows installer
+        shell: pwsh
+        run: ./ci/package-windows-installer.ps1
       - name: Verify bundled Audio Engine loads without the SDK search path
         shell: pwsh
         run: |

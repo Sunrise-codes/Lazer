@@ -13,7 +13,7 @@ upload the following **Artifacts**. Each binary/archive has its own SHA-256 file
 
 | Artifact / filename stem | Format and contents |
 | --- | --- |
-| `Lazer-Windows-x86_64` | ZIP with EXE, native audio engine, FFmpeg, resources and the MSVC runtime |
+| `Lazer-Windows-x86_64` | ZIP with EXE, native audio engine, FFmpeg, resources and the MSVC runtime, plus an Inno Setup `-Setup.exe` carrying the same payload |
 | `Lazer-macOS-aarch64` | ZIP with an Apple Silicon App and native audio engine |
 | `Lazer-Linux-x86_64` | AppImage, `.deb` and `.rpm` for x86_64 |
 | `Lazer-Linux-aarch64` | AppImage, `.deb` and `.rpm` for ARM64 |
@@ -23,6 +23,26 @@ upload the following **Artifacts**. Each binary/archive has its own SHA-256 file
 All artifact names follow `Lazer-<OS>-<Arch>`. `universal` denotes a multi-architecture
 package. The macOS archives preserve executable permissions and framework symlinks.
 Architecture checks run before packaging. IPA builds explicitly disable code signing.
+
+### Windows downloads
+
+Two files come from the same release directory:
+
+| File | Install |
+| --- | --- |
+| `Lazer-Windows-x86_64.zip` | Extract the whole archive, then run `lazer_nextgen.exe` |
+| `Lazer-Windows-x86_64-Setup.exe` | Run the installer; per-user install, Start-menu entry, uninstaller |
+
+`ci/package-windows-installer.ps1` builds the installer with Inno Setup 6 from the
+same `build/windows/x64/runner/Release` tree that `ci/package-windows.ps1` zips, so
+both downloads carry the same EXE, DLLs and `data/`. The install is per-user
+(`%LOCALAPPDATA%\Programs\Lazer`) on purpose: the app replaces its own files when it
+updates (`lib/updates/update_install.dart`), and a `Program Files` install would make
+every in-app update need elevation. Setup also watches the app's single-instance
+mutex (`Local\LazerSingleInstance`) and asks to close a running copy instead of
+overwriting files in use. The installer is not code-signed, so SmartScreen may warn
+on first run. The wizard is English-only: Inno Setup does not bundle a Simplified
+Chinese translation, so adding one would mean vendoring a third-party `.isl`.
 
 ### Linux downloads
 
