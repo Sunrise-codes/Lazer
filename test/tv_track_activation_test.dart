@@ -57,7 +57,7 @@ class _Catalog extends Catalog {
       switch (playlistId) {
         dailyRecommendationsPlaylistId => _dailyTracks,
         'featured-playlist' => _playlistTracks,
-        _ => throw StateError('Unexpected playlist $playlistId'),
+        _ => devicePlaylists.tracksFor(playlistId),
       };
 }
 
@@ -127,10 +127,7 @@ Future<void> _sendSelect(
   );
 }
 
-Future<_PlaybackState> _openCollection(
-  WidgetTester tester, {
-  required bool daily,
-}) async {
+Future<_PlaybackState> _openTv(WidgetTester tester) async {
   tester.view.physicalSize = const Size(1280, 900);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
@@ -148,6 +145,14 @@ Future<_PlaybackState> _openCollection(
     ),
   );
   await tester.pumpAndSettle();
+  return state;
+}
+
+Future<_PlaybackState> _openCollection(
+  WidgetTester tester, {
+  required bool daily,
+}) async {
+  final state = await _openTv(tester);
   final entry = daily
       ? find.byKey(const ValueKey('home-action:每日推荐'))
       : find.widgetWithText(LargeScreenFeatureCard, _playlist.name);
@@ -166,6 +171,50 @@ Future<_PlaybackState> _openCollection(
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets('TV My playlists excludes recommendations and survives Back', (
+    tester,
+  ) async {
+    final state = await _openTv(tester);
+    await tester.tap(find.byKey(const ValueKey('large-screen-tab-library')));
+    await tester.pumpAndSettle();
+    expect(find.text(_playlist.name), findsOneWidget);
+
+    await _downTo(tester, find.widgetWithText(LargeScreenTapTarget, '我的歌单'));
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(find.text('还没有歌单。'), findsOneWidget);
+
+    final mine = await state.createCrossPlatformPlaylist('Road trip');
+    await tester.pumpAndSettle();
+    expect(find.text('1 个歌单'), findsOneWidget);
+    expect(find.text(mine.name), findsOneWidget);
+    expect(find.text(_playlist.name), findsNothing);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    final page = tester.widget<LargeScreenCollectionPage>(
+      find.byType(LargeScreenCollectionPage),
+    );
+    expect(page.playlist.id, mine.id);
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(
+      find.widgetWithText(LargeScreenSectionHeader, '我的歌单'),
+      findsOneWidget,
+    );
+    expect(find.text(mine.name), findsOneWidget);
+    expect(find.text(_playlist.name), findsNothing);
+
+    state.collections = const UserCollections(subscribed: [_playlist]);
+    state.refreshPage();
+    await tester.pumpAndSettle();
+    expect(find.text('2 个歌单'), findsOneWidget);
+    expect(find.text(_playlist.name), findsOneWidget);
+  });
 
   for (final daily in [true, false]) {
     final name = daily ? 'daily recommendations' : 'playlist';

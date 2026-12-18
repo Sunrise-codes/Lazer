@@ -83,8 +83,10 @@ The large-screen mode is its own composition, not the desktop shell stretched:
   最近播放, 新发行, 排行榜 (the desktop/mobile chart shelf with its logo and
   top three), 猜你喜欢, 网易云编辑精选. Four feature cards fit a 1080p panel;
   the fifth peeks in to advertise the horizontal scroll;
-- a **library rail** (播放列表 / 歌手 / 歌曲, then 本地音乐 and 我喜欢的音乐)
-  beside a centred artwork grid;
+- a **library rail** (播放列表 / 我的歌单 / 歌手 / 歌曲, then 本地音乐 and
+  我喜欢的音乐) beside a centred artwork grid. 我的歌单 shows the liked songs
+  playlist, cross-platform playlists and playlists created or saved on the
+  account. 播放列表 also includes home recommendations.
 - the destination capsule and artwork shelves. The persistent bottom transport
   card has been removed from the TV shell. Playback controls remain available
   in the immersive player, where the seek rail lives;

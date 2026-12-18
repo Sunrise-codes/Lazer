@@ -132,7 +132,8 @@ String _countForFilter(
   int count,
 ) => switch (filter) {
   LargeScreenLibraryFilter.songs => _countSongs(context, count),
-  LargeScreenLibraryFilter.playlists => _countPlaylists(context, count),
+  LargeScreenLibraryFilter.playlists ||
+  LargeScreenLibraryFilter.myPlaylists => _countPlaylists(context, count),
   LargeScreenLibraryFilter.artists => _countArtists(context, count),
 };
 
@@ -584,11 +585,12 @@ class _FeatureEntry {
 // ---------------------------------------------------------------------------
 
 /// The library categories shown in the rail.
-enum LargeScreenLibraryFilter { playlists, artists, songs }
+enum LargeScreenLibraryFilter { playlists, myPlaylists, artists, songs }
 
 extension LargeScreenLibraryFilterLabels on LargeScreenLibraryFilter {
   String get label => switch (this) {
     LargeScreenLibraryFilter.playlists => '播放列表',
+    LargeScreenLibraryFilter.myPlaylists => '我的歌单',
     LargeScreenLibraryFilter.artists => '歌手',
     LargeScreenLibraryFilter.songs => '歌曲',
   };
@@ -716,9 +718,12 @@ class _LargeScreenLibraryPageState extends State<LargeScreenLibraryPage>
           child: Padding(
             padding: EdgeInsets.fromLTRB(10, 16, 0, 0),
             child: _LibraryPane(
+              key: PageStorageKey<LargeScreenLibraryFilter>(_filter),
               state: widget.state,
               filter: _filter,
-              playlists: _cachedPlaylists,
+              playlists: _filter == LargeScreenLibraryFilter.myPlaylists
+                  ? _cachedMine
+                  : _cachedPlaylists,
               artists: artists,
               songs: songs,
               actions: widget.actions,
@@ -925,6 +930,7 @@ class _RailButtonState extends State<_RailButton>
 
 class _LibraryPane extends StatelessWidget {
   const _LibraryPane({
+    super.key,
     required this.state,
     required this.filter,
     required this.playlists,
@@ -949,7 +955,8 @@ class _LibraryPane extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final int count = switch (filter) {
-      LargeScreenLibraryFilter.playlists => playlists.length,
+      LargeScreenLibraryFilter.playlists ||
+      LargeScreenLibraryFilter.myPlaylists => playlists.length,
       LargeScreenLibraryFilter.artists => artists.length,
       LargeScreenLibraryFilter.songs => songs.length,
     };
@@ -1042,6 +1049,7 @@ class _LibraryPane extends StatelessWidget {
           },
         );
       case LargeScreenLibraryFilter.playlists:
+      case LargeScreenLibraryFilter.myPlaylists:
         if (playlists.isEmpty) {
           return const LargeScreenNotice(message: '还没有歌单。');
         }
