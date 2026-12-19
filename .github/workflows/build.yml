@@ -124,7 +124,7 @@ jobs:
           # mirror timeout would prevent the Windows build from starting.
           update: false
           path-type: inherit
-          install: make nasm diffutils git perl
+          install: make nasm diffutils git perl unzip
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
