@@ -370,6 +370,12 @@ class _TvTapTargetState extends State<TvTapTarget>
       focusNode: widget.focusNode,
       mouseCursor: SystemMouseCursors.click,
       onFocusChange: _setFocused,
+      shortcuts: const {
+        SingleActivator(
+          LogicalKeyboardKey.gameButtonSelect,
+          includeRepeats: false,
+        ): ActivateIntent(),
+      },
       actions: <Type, Action<Intent>>{
         ActivateIntent: CallbackAction<ActivateIntent>(
           onInvoke: (ActivateIntent intent) {

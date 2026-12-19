@@ -3,7 +3,9 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
-import 'package:flutter/material.dart' show Colors;
+import 'package:flutter/material.dart'
+    show Colors, MaterialApp, Scaffold, Slider;
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lazer_nextgen/audio/audio_engine.dart';
 import 'package:lazer_nextgen/data/audio_quality.dart';
@@ -12,6 +14,7 @@ import 'package:lazer_nextgen/data/catalog.dart';
 import 'package:lazer_nextgen/data/models.dart';
 import 'package:lazer_nextgen/state/app_state.dart';
 import 'package:lazer_nextgen/state/ui_preferences.dart';
+import 'package:lazer_nextgen/widgets/player_seek_bar.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Engine with both transport and the queue capability.
@@ -184,6 +187,16 @@ class _PlainEngine implements AudioEngine {
   void dispose() {}
 }
 
+class _OpeningEngine extends _PlainEngine
+    implements SeekBoundaryReportingAudioEngine, BufferedAudioEngine {
+  @override
+  bool get seekIsLimitedByBuffer => true;
+
+  @override
+  Duration get bufferedPosition =>
+      active ? const Duration(seconds: 30) : Duration.zero;
+}
+
 class _Gateway extends TestMusicGateway {}
 
 class _Catalog extends Catalog {
@@ -213,6 +226,16 @@ class _FlakyCatalog extends _Catalog {
     if (resolves == 1) throw const SocketException('temporary network miss');
     return super.audioUrlFor(track, quality: quality, isCancelled: isCancelled);
   }
+}
+
+class _OpeningCatalog extends _Catalog {
+  final source = Completer<String>();
+  @override
+  Future<String?> audioUrlFor(
+    Track track, {
+    AudioQuality quality = AudioQuality.exhigh,
+    bool Function()? isCancelled,
+  }) => source.future;
 }
 
 class _HeartCatalog extends _Catalog {
@@ -270,6 +293,50 @@ class _MixQueueEngine extends _QueueEngine implements MixPresentingAudioEngine {
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  for (final missingDuration in [true, false]) {
+    testWidgets(
+      'TV seek ${missingDuration ? 'uses the decoder duration' : 'survives a pending stream open'}',
+      (tester) async {
+        final engine = _OpeningEngine();
+        final catalog = _OpeningCatalog();
+        final state = AppState(catalog: catalog, audioEngine: engine);
+        addTearDown(state.dispose);
+        state.playQueue([
+          _track(
+            'daily',
+            duration: missingDuration
+                ? Duration.zero
+                : const Duration(minutes: 3),
+          ),
+        ]);
+        await tester.pumpWidget(
+          MaterialApp(
+            showSemanticsDebugger: false,
+            home: Scaffold(body: PlayerSeekBar(state: state)),
+          ),
+        );
+        if (missingDuration) {
+          expect(tester.widget<Slider>(find.byType(Slider)).onChanged, isNull);
+          catalog.source.complete('url-daily');
+          await tester.pump();
+          await tester.pump();
+        }
+        expect(tester.widget<Slider>(find.byType(Slider)).onChanged, isNotNull);
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        if (!missingDuration) catalog.source.complete('url-daily');
+        await tester.pump();
+        expect(engine.position, const Duration(milliseconds: 7200));
+        expect(state.progress, closeTo(.04, .0001));
+        expect(state.seekLimitFraction, closeTo(1 / 6, .0001));
+        state.pause();
+        await tester.pump();
+      },
+    );
+  }
 
   testWidgets('heart mode carries complete song IDs between batches', (
     tester,

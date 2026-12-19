@@ -1,11 +1,13 @@
-import 'build_safe_state.dart';
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../state/app_state.dart';
+import '../theme/shape_scale.dart';
 import '../tv/tv_mode.dart';
 import 'accessible_controls.dart';
-import '../theme/shape_scale.dart';
+import 'build_safe_state.dart';
 
 class HapticSeekSlider extends StatefulWidget {
   const HapticSeekSlider({super.key, required this.state});
@@ -26,8 +28,7 @@ class _HapticSeekSliderState extends State<HapticSeekSlider>
   Object get _source =>
       (widget.state, widget.state.current?.id, widget.state.queueIndex);
   bool get _seekable =>
-      widget.state.current != null &&
-      widget.state.current!.duration > Duration.zero &&
+      widget.state.playbackDuration > Duration.zero &&
       widget.state.seekLimitFraction > 0;
   double? _preview;
 
@@ -65,7 +66,7 @@ class _HapticSeekSliderState extends State<HapticSeekSlider>
 
   void _change(double value) {
     if (!_dragging) {
-      widget.state.seek(value.clamp(0, widget.state.seekLimitFraction));
+      _seek(value);
     } else if (_dragSource == _source) {
       setState(() => _preview = value.clamp(0, widget.state.seekLimitFraction));
     }
@@ -73,7 +74,7 @@ class _HapticSeekSliderState extends State<HapticSeekSlider>
 
   void _end(double value) {
     if (_dragging && _dragSource == _source) {
-      widget.state.seek(value.clamp(0, widget.state.seekLimitFraction));
+      _seek(value);
     }
     setState(() {
       _dragging = false;
@@ -81,12 +82,10 @@ class _HapticSeekSliderState extends State<HapticSeekSlider>
     });
   }
 
-  void _nudge(double delta) {
+  void _seek(double fraction) {
     final AppState state = widget.state;
     if (!_seekable) return;
-    state.seek(
-      (state.progress + delta).clamp(0.0, state.seekLimitFraction).toDouble(),
-    );
+    unawaited(state.seekAsync(state.clampSeekFraction(fraction)));
   }
 
   @override
@@ -98,9 +97,7 @@ class _HapticSeekSliderState extends State<HapticSeekSlider>
     }
     final double limit = widget.state.seekLimitFraction;
     final bool seekable =
-        widget.state.current != null &&
-        widget.state.current!.duration > Duration.zero &&
-        limit > 0;
+        widget.state.playbackDuration > Duration.zero && limit > 0;
     final Widget slider = AccessibleSlider(
       key: ValueKey(_source),
       maxInteractiveValue: limit,
@@ -135,7 +132,7 @@ class _HapticSeekSliderState extends State<HapticSeekSlider>
       actions: <Type, Action<Intent>>{
         _SeekStepIntent: CallbackAction<_SeekStepIntent>(
           onInvoke: (_SeekStepIntent intent) {
-            _nudge(intent.delta);
+            _seek(widget.state.progress + intent.delta);
             return null;
           },
         ),

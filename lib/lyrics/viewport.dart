@@ -1013,12 +1013,14 @@ class _LyricViewportState extends State<LyricViewport>
 
   void _seek(int index) {
     if (!_seekingEnabled || !_canInteractWithLine(index)) return;
-    final duration = widget.state.current?.duration.inMilliseconds ?? 0;
+    final duration = widget.state.playbackDuration.inMilliseconds;
     if (duration <= 0) return;
     _resume?.cancel();
     _manual = false;
     _velocity = 0;
-    widget.state.seek(_lines[index].time.inMilliseconds / duration);
+    unawaited(
+      widget.state.seekAsync(_lines[index].time.inMilliseconds / duration),
+    );
     _targets(seeking: true);
     _updateBlur();
   }

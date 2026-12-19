@@ -280,6 +280,7 @@ class Catalog {
     Map<String, dynamic> Function(T) encode,
     Future<T> Function() fetch, {
     Duration failureCooldown = Duration.zero,
+    bool Function(T)? cacheIf,
   }) async {
     final int epoch = _epochs[key] ?? 0;
     final pending = _requests[key];
@@ -330,6 +331,7 @@ class Catalog {
       }
       try {
         final result = await fetch();
+        if (cacheIf != null && !cacheIf(result)) return result;
         // A mutation can invalidate the key while the request is in flight;
         // its response predates the mutation, so it must not refill the cache.
         if ((_epochs[key] ?? 0) == epoch) {
@@ -575,30 +577,35 @@ class Catalog {
 
   /// External rankings load independently from the main discovery feed. A
   /// slow chart host must never hold the entire home page hostage.
-  Future<List<MusicChart>> discoveryCharts() async {
+  Future<List<MusicChart>> discoveryCharts({
+    void Function(List<MusicChart>)? onLoaded,
+  }) async {
+    Future<List<MusicChart>> load(
+      String key,
+      Future<List<MusicChart>> Function() fetch,
+    ) async {
+      final result = await _cached(
+        key,
+        const Duration(hours: 2),
+        _decodeCharts,
+        _encodeCharts,
+        () => fetch().timeout(const Duration(seconds: 20)),
+      ).catchError((_) => const <MusicChart>[]);
+      if (result.isNotEmpty) onLoaded?.call(result);
+      return result;
+    }
+
     // Cache providers separately. If one host has a transient outage, a
     // successful sibling must not turn that partial shelf into a fresh
     // two-hour cache entry that prevents the failed provider from retrying.
     final loaded = await Future.wait<List<MusicChart>>(
       <Future<List<MusicChart>>>[
-        _cached(
-          'external-billboard-v1',
-          const Duration(hours: 2),
-          _decodeCharts,
-          _encodeCharts,
-          () async {
-            final chart = await billboard.latestChart();
-            if (chart == null) throw StateError('Billboard chart is empty.');
-            return <MusicChart>[chart];
-          },
-        ).catchError((_) => const <MusicChart>[]),
-        _cached(
-          'external-biliboard-v1',
-          const Duration(hours: 2),
-          _decodeCharts,
-          _encodeCharts,
-          charts.latestCharts,
-        ).catchError((_) => const <MusicChart>[]),
+        load('external-billboard-v1', () async {
+          final chart = await billboard.latestChart();
+          if (chart == null) throw StateError('Billboard chart is empty.');
+          return <MusicChart>[chart];
+        }),
+        load('external-biliboard-v1', charts.latestCharts),
       ],
     );
     return <MusicChart>[...loaded.first, ...loaded.last];
@@ -615,45 +622,82 @@ class Catalog {
         'charts': value.map((chart) => chart.toJson()).toList(),
       };
 
-  Future<List<MusicChart>> providerCharts() {
+  Future<List<MusicChart>> providerCharts({
+    void Function(List<MusicChart>)? onLoaded,
+  }) async {
     // The key, the gateway and the fetch must describe the same connection.
     // Reading `activeGateway` again after the cache await let a switch mid-load
     // store one platform's charts under the previous platform's namespace.
     final MusicGateway gateway = activeGateway;
-    final String scope = gateway.cacheNamespace;
-    return _cached(
-      'provider-charts:$scope',
+    if (!gateway.supports(MusicCapability.charts)) return const [];
+    final key = 'provider-charts:${gateway.cacheNamespace}';
+    final epoch = _epochs[key];
+    int? expectedCount;
+    var published = false;
+    final result = await _cached(
+      key,
       const Duration(minutes: 30),
       _decodeCharts,
       _encodeCharts,
       () async {
-        final lists = await gateway.charts();
-        return Future.wait(
-          lists.map((list) async {
-            final songs = await gateway.playlistSongs(list.id, limit: 100);
-            return MusicChart(
-              id: list.id.cacheKey,
-              title: list.name,
-              source: gateway.provider.name,
-              issueLabel: '',
-              accent: 0,
-              entries: [
-                for (var i = 0; i < songs.items.length; i++)
-                  ChartEntry(
-                    rank: i + 1,
-                    title: songs.items[i].title,
-                    artist: songs.items[i].artists
-                        .map((a) => a.name)
-                        .join(' / '),
-                    track: _platform.track(songs.items[i]),
-                  ),
-              ],
-              providerKey: list.id.cacheKey,
-            );
-          }),
+        final lists = await gateway.charts().timeout(
+          const Duration(seconds: 10),
         );
+        expectedCount = lists.length;
+        final loaded = <MusicChart>[];
+        // Plugin calls run serially. Queue only one board at a time so a
+        // foreground play or radio request can run between boards.
+        final deadline = DateTime.now().add(const Duration(seconds: 12));
+        const perBoard = Duration(seconds: 6);
+        for (final list in lists) {
+          final remaining = deadline.difference(DateTime.now());
+          if (remaining <= Duration.zero ||
+              connections.active != gateway ||
+              epoch != _epochs[key]) {
+            break;
+          }
+          final MusicPage<MusicSong> songs;
+          try {
+            songs = await gateway
+                .playlistSongs(list.id, limit: 100)
+                .timeout(remaining < perBoard ? remaining : perBoard);
+          } catch (_) {
+            // One unavailable playlist must not discard its siblings.
+            continue;
+          }
+          if (songs.items.isEmpty) continue;
+          final chart = MusicChart(
+            id: list.id.cacheKey,
+            title: list.name,
+            source: gateway.provider.name,
+            issueLabel: '',
+            accent: 0,
+            entries: [
+              for (var i = 0; i < songs.items.length; i++)
+                ChartEntry(
+                  rank: i + 1,
+                  title: songs.items[i].title,
+                  artist: songs.items[i].artists.map((a) => a.name).join(' / '),
+                  track: _platform.track(songs.items[i]),
+                ),
+            ],
+            providerKey: list.id.cacheKey,
+          );
+          loaded.add(chart);
+          published = true;
+          onLoaded?.call([chart]);
+        }
+        if (loaded.isEmpty && lists.isNotEmpty) {
+          throw StateError('No provider chart could be loaded.');
+        }
+        return loaded;
       },
+      // Retry missing boards on the next visit instead of caching a partial shelf.
+      cacheIf: (charts) => charts.length == expectedCount,
     );
+    // Cache hits and shared pending requests skip the fetch callback.
+    if (!published && result.isNotEmpty) onLoaded?.call(result);
+    return result;
   }
 
   Future<MusicChart> chartIssue(MusicChart chart, ChartIssue issue) => _cached(
@@ -763,39 +807,74 @@ class Catalog {
     return matchChart(prepared, force: force);
   }
 
-  Future<MusicChart> matchChart(MusicChart chart, {bool force = false}) async {
-    final List<ChartEntry> entries = <ChartEntry>[];
+  Future<MusicChart> matchChart(
+    MusicChart chart, {
+    bool force = false,
+    void Function(MusicChart)? onProgress,
+    bool Function()? isCancelled,
+  }) async {
+    final gateway = activeGateway;
+    if (!gateway.supports(MusicCapability.search)) return chart;
+    final scope = _scope;
+    final entries = List.of(chart.entries);
     final relaxedTitleMatch = (chart.providerKey ?? '').startsWith(
       'biliboard:',
     );
-    for (var start = 0; start < chart.entries.length; start += 8) {
-      final int end = math.min(start + 8, chart.entries.length);
-      entries.addAll(
-        await Future.wait(
-          chart.entries
-              .sublist(start, end)
-              .map(
-                (entry) => _matchChartEntry(
-                  entry,
-                  relaxedTitleMatch: relaxedTitleMatch,
-                  force: force,
-                ),
-              ),
-        ),
-      );
-    }
-    return MusicChart(
+    MusicChart snapshot() => MusicChart(
       id: chart.id,
       title: chart.title,
       source: chart.source,
       issueLabel: chart.issueLabel,
-      entries: entries,
+      entries: List.unmodifiable(entries),
       accent: chart.accent,
       providerKey: chart.providerKey,
       logoUrl: chart.logoUrl,
       issues: chart.issues,
       selectedIssueId: chart.selectedIssueId,
     );
+
+    // Publish playable rows in rank order. A timed-out search can still be
+    // occupying the plugin, so stop submitting more work until a retry.
+    bool cancelled() =>
+        (isCancelled?.call() ?? false) ||
+        gateway != connections.active ||
+        scope != _scope;
+    final batchSize = onProgress == null ? 8 : 1;
+    final deadline = DateTime.now().add(const Duration(seconds: 15));
+    var waitingForFirst =
+        onProgress != null && !entries.any((entry) => entry.track != null);
+    for (
+      var start = 0;
+      start < entries.length && !cancelled();
+      start += batchSize
+    ) {
+      if (waitingForFirst && DateTime.now().isAfter(deadline)) break;
+      final end = math.min(start + batchSize, entries.length);
+      var changed = false;
+      Future<void> resolve(int index) async {
+        if (entries[index].track != null) return;
+        try {
+          entries[index] = await _matchChartEntry(
+            entries[index],
+            gateway: gateway,
+            scope: scope,
+            relaxedTitleMatch: relaxedTitleMatch,
+            force: force,
+          );
+          if (entries[index].track != null) changed = true;
+        } on TimeoutException {
+          if (onProgress != null) rethrow;
+        }
+      }
+
+      await Future.wait([for (var i = start; i < end; i++) resolve(i)]);
+      if (cancelled()) return chart;
+      if (changed) {
+        waitingForFirst = false;
+        onProgress?.call(snapshot());
+      }
+    }
+    return snapshot();
   }
 
   /// How long a resolved row keeps its provider reference. Song ids do not move.
@@ -808,6 +887,8 @@ class Catalog {
 
   Future<ChartEntry> _matchChartEntry(
     ChartEntry entry, {
+    required MusicGateway gateway,
+    required String scope,
     required bool relaxedTitleMatch,
     required bool force,
   }) async {
@@ -821,22 +902,24 @@ class Catalog {
           ),
         )
         .toString();
-    final String matchKey = 'chart-entry-match-v3:$_scope:$identity';
+    final String matchKey = 'chart-entry-match-v3:$scope:$identity';
+    final String missKey = 'chart-entry-miss-v2:$scope:$identity';
     final Track? remembered = await _rememberedChartTrack(matchKey);
     if (remembered != null) return entry.copyWith(track: remembered);
-    if (!force && await _recentlyMissed(identity)) return entry;
+    if (!force && await _recentlyMissed(missKey)) return entry;
+    if (gateway != connections.active || scope != _scope) return entry;
     try {
       final ChartEntry resolved = await _resolveChartEntry(
         entry,
+        gateway: gateway,
         relaxedTitleMatch: relaxedTitleMatch,
       );
       await cache.writeJson(matchKey, resolved.toJson());
       return resolved;
+    } on TimeoutException {
+      rethrow;
     } on _NoChartMatch {
-      await cache.writeJson(
-        'chart-entry-miss-v2:$_scope:$identity',
-        <String, dynamic>{'title': entry.title},
-      );
+      await cache.writeJson(missKey, <String, dynamic>{'title': entry.title});
       return entry;
     } catch (_) {
       // A search that failed for transport reasons stays retryable: writing a
@@ -856,15 +939,14 @@ class Catalog {
     }
   }
 
-  Future<bool> _recentlyMissed(String identity) async {
-    final CachedJson? saved = await cache.readJson(
-      'chart-entry-miss-v2:$_scope:$identity',
-    );
+  Future<bool> _recentlyMissed(String key) async {
+    final CachedJson? saved = await cache.readJson(key);
     return saved != null && saved.fresh(_chartMatchMissTtl);
   }
 
   Future<ChartEntry> _resolveChartEntry(
     ChartEntry entry, {
+    required MusicGateway gateway,
     required bool relaxedTitleMatch,
   }) async {
     Track? match;
@@ -883,7 +965,7 @@ class Catalog {
 
     Future<void> search(String value) async {
       final candidates =
-          (await activeGateway
+          (await gateway
                   .search(value, limit: 8)
                   .timeout(const Duration(seconds: 5)))
               .songs

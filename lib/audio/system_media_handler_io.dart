@@ -328,21 +328,23 @@ class LazerMediaHandler extends BaseAudioHandler {
     if (!state.playing) _publishPlayback();
   }
 
-  /// Moves the second line on as the song does.
+  /// Updates the lyric and any duration learned after opening the stream.
   ///
   /// Driven by the playback clock rather than by state reports: the app's
   /// playback ticks travel on their own notifier, so a line change is only
   /// visible here once a second. A lyric line lasts several seconds, and the
   /// platform is called at most once per line.
-  void _publishLyricLine() {
+  void _publishCurrentMetadata() {
     if (!_acceptCommands) return;
     final MediaItem? item = _published;
     final Track? track = state.current;
     if (item == null || track == null || !identical(track, _track)) return;
     final String? line = _currentLyric();
-    if (line == _lyricLine) return;
+    final duration = state.playbackDuration;
+    if (line == _lyricLine && item.duration == duration) return;
     _lyricLine = line;
     _published = item.copyWith(
+      duration: duration,
       artist: line ?? track.artist,
       displayTitle: line == null ? null : track.title,
       displaySubtitle: line,
@@ -353,7 +355,7 @@ class LazerMediaHandler extends BaseAudioHandler {
 
   void _publishPlayback() {
     if (!_acceptCommands) return;
-    _publishLyricLine();
+    _publishCurrentMetadata();
     final track = state.current;
     final active = track != null && !_stopped;
     final processingState = !active
@@ -454,7 +456,7 @@ class LazerMediaHandler extends BaseAudioHandler {
   @override
   Future<void> seek(Duration position) async {
     if (!_acceptCommands) return;
-    final duration = state.current?.duration.inMicroseconds ?? 0;
+    final duration = state.playbackDuration.inMicroseconds;
     if (duration > 0) {
       await state.seekAsync(position.inMicroseconds / duration);
     }

@@ -1248,11 +1248,7 @@ class _Clock extends StatelessWidget {
     child: AnimatedBuilder(
       animation: TickerMode.valuesOf(context).enabled ? state.all : state,
       builder: (context, _) => Text(
-        fmt(
-          end
-              ? state.current?.duration ?? Duration.zero
-              : state.precisePosition,
-        ),
+        fmt(end ? state.playbackDuration : state.precisePosition),
         textAlign: end ? TextAlign.right : TextAlign.left,
         style: context.type.monoSm,
       ),

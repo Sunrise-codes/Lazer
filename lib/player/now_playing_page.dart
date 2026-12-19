@@ -1385,11 +1385,7 @@ class _NowPlayingPageState extends State<NowPlayingPage>
       child: _ArtworkTrackDetails(track: track, state: widget.state),
     ),
     transport: SingleChildScrollView(
-      child: _PlaybackTransport(
-        track: track,
-        state: widget.state,
-        edgeToEdge: true,
-      ),
+      child: _PlaybackTransport(state: widget.state, edgeToEdge: true),
     ),
   );
 }
@@ -1476,12 +1472,7 @@ class _ArtworkTrackDetails extends StatelessWidget {
 }
 
 class _PlaybackTransport extends StatelessWidget {
-  const _PlaybackTransport({
-    required this.track,
-    required this.state,
-    this.edgeToEdge = false,
-  });
-  final Track track;
+  const _PlaybackTransport({required this.state, this.edgeToEdge = false});
   final AppState state;
   final bool edgeToEdge;
   @override
@@ -1513,7 +1504,7 @@ class _PlaybackTransport extends StatelessWidget {
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Text(fmt(state.precisePosition), style: context.type.monoSm),
-                  Text(fmt(track.duration), style: context.type.monoSm),
+                  Text(fmt(state.playbackDuration), style: context.type.monoSm),
                 ],
               ),
             ),

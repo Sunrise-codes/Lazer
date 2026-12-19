@@ -736,10 +736,7 @@ class _SeekRow extends StatelessWidget {
               ),
             ),
           ),
-          Text(
-            formatDuration(state.current?.duration ?? Duration.zero),
-            style: label,
-          ),
+          Text(formatDuration(state.playbackDuration), style: label),
         ],
       );
     },

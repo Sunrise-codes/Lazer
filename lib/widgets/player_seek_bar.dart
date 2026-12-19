@@ -134,8 +134,7 @@ class _PlayerSeekBarState extends State<PlayerSeekBar>
   Object get _source =>
       (widget.state, widget.state.current?.id, widget.state.queueIndex);
   bool get _seekable =>
-      widget.state.current != null &&
-      widget.state.current!.duration > Duration.zero &&
+      widget.state.playbackDuration > Duration.zero &&
       widget.state.seekLimitFraction > 0;
 
   @override

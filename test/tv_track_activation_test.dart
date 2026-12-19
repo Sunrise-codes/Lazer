@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
@@ -13,6 +14,7 @@ import 'package:lazer_nextgen/theme/apple_design.dart';
 import 'package:lazer_nextgen/tv/large_screen_pages.dart';
 import 'package:lazer_nextgen/tv/large_screen_widgets.dart';
 import 'package:lazer_nextgen/tv/tv_mode.dart';
+import 'package:lazer_nextgen/ui/home_pages.dart';
 import 'package:lazer_nextgen/ui/shell.dart';
 import 'package:lazer_nextgen/widgets/track_batch_bar.dart';
 
@@ -42,6 +44,20 @@ final _playlistTracks = _tracks('Playlist');
 class _Catalog extends Catalog {
   _Catalog() : super(gateway: TestMusicGateway());
 
+  final fm = Completer<List<Track>>();
+  final heart = Completer<List<Track>>();
+
+  @override
+  Future<List<Track>> personalFmTracks() => fm.future;
+
+  @override
+  Future<List<Track>> heartModeTracks(
+    Playlist liked, {
+    int? seedSongId,
+    String? seedTrackId,
+    int count = 30,
+  }) => heart.future;
+
   @override
   final HomeFeed home = HomeFeed(
     quick: [],
@@ -66,6 +82,21 @@ class _PlaybackState extends AppState {
 
   final played = <Track>[];
   List<Track>? requestedQueue;
+  bool showStations = false;
+
+  @override
+  bool supportsMusic(MusicCapability capability) =>
+      (showStations && capability == MusicCapability.radio) ||
+      super.supportsMusic(capability);
+
+  @override
+  List<Track> get recentTracks => showStations ? _playlistTracks : const [];
+
+  @override
+  void playStationQueue(
+    List<Track> tracks, {
+    required Future<List<Track>> Function() loadMore,
+  }) => playQueue(tracks);
 
   @override
   bool get signedIn => true;
@@ -127,7 +158,10 @@ Future<void> _sendSelect(
   );
 }
 
-Future<_PlaybackState> _openTv(WidgetTester tester) async {
+Future<_PlaybackState> _openTv(
+  WidgetTester tester, {
+  bool animations = false,
+}) async {
   tester.view.physicalSize = const Size(1280, 900);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
@@ -138,7 +172,10 @@ Future<_PlaybackState> _openTv(WidgetTester tester) async {
       showSemanticsDebugger: false,
       theme: buildAppleTheme(),
       builder: (context, child) => MediaQuery(
-        data: MediaQuery.of(context).copyWith(disableAnimations: true),
+        data: MediaQuery.of(context).copyWith(
+          disableAnimations: !animations,
+          navigationMode: NavigationMode.directional,
+        ),
         child: child!,
       ),
       home: TvScope(active: true, child: AppShell(state: state)),
@@ -171,6 +208,72 @@ Future<_PlaybackState> _openCollection(
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets('TV shortcuts stay reachable while the radio is loading', (
+    tester,
+  ) async {
+    final state = await _openTv(tester, animations: true);
+    state.showStations = true;
+    state.collections = const UserCollections(liked: _playlist);
+    state.refreshPage();
+    await tester.pumpAndSettle();
+    final catalog = state.catalog as _Catalog;
+    Finder card(String name) => find.byKey(ValueKey('home-action:$name'));
+    Future<void> press(LogicalKeyboardKey key) async {
+      await tester.sendKeyEvent(key);
+      await tester.pumpAndSettle();
+    }
+
+    expect(find.byType(FilledCoverCard), findsNWidgets(4));
+    await _downTo(tester, card('每日推荐'));
+    await press(LogicalKeyboardKey.arrowRight);
+    await _downTo(tester, card('私人漫游'));
+    final focus = FocusManager.instance.primaryFocus;
+    await press(LogicalKeyboardKey.select);
+    expect(FocusManager.instance.primaryFocus, same(focus));
+    await press(LogicalKeyboardKey.arrowRight);
+    await _downTo(tester, card('心动模式'));
+    await press(LogicalKeyboardKey.gameButtonSelect);
+    catalog.heart.complete(_dailyTracks);
+    await tester.pumpAndSettle();
+    expect(state.played, [_dailyTracks.first]);
+    await press(LogicalKeyboardKey.arrowRight);
+    await _downTo(tester, card('反复聆听'));
+    await press(LogicalKeyboardKey.select);
+    catalog.fm.complete(_playlistTracks);
+    await tester.pumpAndSettle();
+    expect(state.played, [_dailyTracks.first, _playlistTracks.first]);
+    await press(LogicalKeyboardKey.arrowLeft);
+    await press(LogicalKeyboardKey.arrowLeft);
+    await press(LogicalKeyboardKey.arrowLeft);
+    await press(LogicalKeyboardKey.select);
+    expect(find.byType(LargeScreenCollectionPage), findsOneWidget);
+    await _downTo(tester, _row(_dailyTracks.first));
+    await press(LogicalKeyboardKey.select);
+    expect(state.played.last, _dailyTracks.first);
+  });
+
+  testWidgets('TV OK still plays once if the remote drops the key-up', (
+    tester,
+  ) async {
+    final state = await _openCollection(tester, daily: true);
+    await _downTo(tester, _row(_dailyTracks[1]));
+    await _sendSelect(tester, ui.KeyEventType.down, 1000);
+    await tester.pump(const Duration(seconds: 2));
+    expect(state.played, [_dailyTracks[1]]);
+    await _sendSelect(tester, ui.KeyEventType.up, 3100);
+    await tester.pump();
+    expect(state.played, [_dailyTracks[1]]);
+    expect(find.byType(TrackBatchBar), findsNothing);
+
+    await _downTo(tester, _row(_dailyTracks[2]));
+    await tester.sendKeyEvent(
+      LogicalKeyboardKey.gameButtonSelect,
+      platform: 'android',
+    );
+    await tester.pump();
+    expect(state.played, [_dailyTracks[1], _dailyTracks[2]]);
+  });
 
   testWidgets('TV My playlists excludes recommendations and survives Back', (
     tester,

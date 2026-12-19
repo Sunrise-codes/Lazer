@@ -399,7 +399,8 @@ class _AppHomePageState extends State<AppHomePage>
 class HomeActionShelf extends StatelessWidget {
   const HomeActionShelf({
     super.key,
-    required this.busy,
+    this.busy = false,
+    this.loadingStation,
     required this.covers,
     this.onDaily,
     this.onFm,
@@ -412,6 +413,7 @@ class HomeActionShelf extends StatelessWidget {
   });
 
   final bool busy;
+  final MusicRadioKind? loadingStation;
   final List<String?> covers;
   final VoidCallback? onDaily;
   final VoidCallback? onFm;
@@ -440,13 +442,19 @@ class HomeActionShelf extends StatelessWidget {
           ),
           (
             title: '私人漫游', // i18n:key
-            subtitle: '随机播放没听过的歌', // i18n:key
+            subtitle: loadingStation == MusicRadioKind.personal
+                ? '正在加载…'
+                : '随机播放没听过的歌', // i18n:key
             icon: Icons.waves_rounded,
             tap: onFm,
           ),
           (
             title: '心动模式', // i18n:key
-            subtitle: serverLibrary ? '随机播放喜欢的音乐' : '红心与相似推荐', // i18n:key
+            subtitle: loadingStation == MusicRadioKind.heart
+                ? '正在加载…'
+                : serverLibrary
+                ? '随机播放喜欢的音乐' // i18n:key
+                : '红心与相似推荐', // i18n:key
             icon: Icons.favorite_rounded,
             tap: onHeart,
           ),
@@ -1683,7 +1691,7 @@ class ChartShelf extends StatelessWidget {
                       ),
                     ),
                     focusScale: 1.035,
-                    child: card,
+                    child: ExcludeFocus(child: card),
                   )
                 : card;
           },
@@ -2013,22 +2021,26 @@ class FilledCoverCard extends StatelessWidget {
                     ],
                   ),
                 ),
-                Material(
-                  color: Colors.transparent,
-                  child: InkWell(
-                    onTap: tap,
-                    canRequestFocus: !TvScope.isActive(context),
-                    borderRadius: radius,
-                    hoverColor: Colors.white.withValues(alpha: .08),
-                    focusColor: Colors.white.withValues(alpha: .15),
-                    child: Ink(
-                      decoration: BoxDecoration(
-                        borderRadius: radius,
-                        border: phone
-                            ? null
-                            : Border.all(
-                                color: Colors.white.withValues(alpha: .12),
-                              ),
+                // Directional navigation makes even a disabled InkWell a
+                // focus stop. The card already has one in TvTapTarget.
+                ExcludeFocus(
+                  excluding: TvScope.isActive(context),
+                  child: Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      onTap: tap,
+                      borderRadius: radius,
+                      hoverColor: Colors.white.withValues(alpha: .08),
+                      focusColor: Colors.white.withValues(alpha: .15),
+                      child: Ink(
+                        decoration: BoxDecoration(
+                          borderRadius: radius,
+                          border: phone
+                              ? null
+                              : Border.all(
+                                  color: Colors.white.withValues(alpha: .12),
+                                ),
+                        ),
                       ),
                     ),
                   ),

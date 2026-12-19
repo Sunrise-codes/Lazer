@@ -158,53 +158,37 @@ class LargeScreenHomePage extends StatefulWidget {
 
 class _LargeScreenHomePageState extends State<LargeScreenHomePage>
     with BuildSafeState<LargeScreenHomePage> {
-  bool _startingStation = false;
+  MusicRadioKind? _startingStation;
+  int _stationRequest = 0;
 
   AppState get _state => widget.state;
 
-  Future<void> _playStation(Future<List<Track>> Function() load) async {
-    if (_startingStation) return;
-    setState(() => _startingStation = true);
+  Future<void> _startStation(MusicRadioKind kind) async {
+    if (_startingStation == kind) return;
+    final request = ++_stationRequest;
+    bool cancelled() => !mounted || request != _stationRequest;
+    setState(() => _startingStation = kind);
     try {
-      final List<Track> tracks = await load();
-      if (!mounted) return;
-      if (tracks.isEmpty) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(context.tr('暂时没有可播放的歌曲'))));
-      } else {
-        _state.playStationQueue(tracks, loadMore: load);
-      }
-    } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(context.tr('播放队列加载失败，请稍后重试'))));
-      }
-    } finally {
-      if (mounted) setState(() => _startingStation = false);
-    }
-  }
-
-  Future<void> _startHeartMode() async {
-    if (_startingStation) return;
-    setState(() => _startingStation = true);
-    try {
-      final bool started = await _state.startHeartMode();
-      if (!mounted) return;
+      final heart = kind == MusicRadioKind.heart;
+      final started = heart
+          ? await _state.startHeartMode(isCancelled: cancelled)
+          : await _state.startPersonalFm(isCancelled: cancelled);
+      if (!mounted || request != _stationRequest || (started && !heart)) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(context.tr(started ? '已切换至心动模式' : '暂时没有可播放的歌曲')),
         ),
       );
     } catch (_) {
-      if (mounted) {
+      if (mounted && request == _stationRequest) {
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(SnackBar(content: Text(context.tr('播放队列加载失败，请稍后重试'))));
       }
     } finally {
-      if (mounted) setState(() => _startingStation = false);
+      if (!cancelled()) {
+        setState(() => _startingStation = null);
+      }
     }
   }
 
@@ -362,7 +346,7 @@ class _LargeScreenHomePageState extends State<LargeScreenHomePage>
               child: HomeActionShelf(
                 serverLibrary: !supportsRecommendations,
                 dailyOpensPlaylist: _state.signedIn,
-                busy: _startingStation,
+                loadingStation: _startingStation,
                 covers: covers,
                 large: true,
                 onDaily: (supportsHomeFeed || supportsRecommendations)
@@ -380,18 +364,22 @@ class _LargeScreenHomePageState extends State<LargeScreenHomePage>
                 onFm: supportsRadio
                     ? !_state.signedIn
                           ? () => unawaited(showAppLoginDialog(context, _state))
-                          : () => _playStation(_state.catalog.personalFmTracks)
+                          : () => _startStation(MusicRadioKind.personal)
                     : null,
                 onHeart: supportsRadio
                     ? !_state.signedIn
                           ? () => unawaited(showAppLoginDialog(context, _state))
                           : _state.collections.liked == null
                           ? null
-                          : () => unawaited(_startHeartMode())
+                          : () => _startStation(MusicRadioKind.heart)
                     : null,
                 onReplay: recent.isEmpty
                     ? null
-                    : () => _state.playQueue(recent),
+                    : () {
+                        ++_stationRequest;
+                        setState(() => _startingStation = null);
+                        _state.playQueue(recent);
+                      },
               ),
             ),
           ],
@@ -1763,6 +1751,7 @@ class _LargeScreenChartPageState extends State<LargeScreenChartPage>
     with BuildSafeState<LargeScreenChartPage> {
   late MusicChart _chart = widget.chart;
   bool _matching = false;
+  bool _matchFailed = false;
   int _serial = 0;
   bool _selecting = false;
   final Set<String> _selected = <String>{};
@@ -1786,25 +1775,46 @@ class _LargeScreenChartPageState extends State<LargeScreenChartPage>
     _chart = widget.chart;
     _selecting = false;
     _selected.clear();
+    _matchFailed = false;
     _matching = _chart.entries.any((ChartEntry entry) => entry.track == null);
     unawaited(_match());
   }
 
-  Future<void> _match() async {
+  Future<void> _match({bool force = false}) async {
     if (!_matching) return;
     final int serial = ++_serial;
+    final connection = widget.state.activeContentKey;
+    bool cancelled() =>
+        !mounted ||
+        serial != _serial ||
+        connection != widget.state.activeContentKey;
     try {
-      final MusicChart matched = await widget.state.catalog.prepareChart(
+      // TV shows rank changes directly from the chart. Historical graphs
+      // are only used by the desktop/mobile detail view.
+      final matched = await widget.state.catalog.matchChart(
         _chart,
+        force: force,
+        isCancelled: cancelled,
+        onProgress: (chart) {
+          if (!cancelled()) setState(() => _chart = chart);
+        },
       );
-      if (!mounted || serial != _serial) return;
-      setState(() {
-        _chart = matched;
-        _matching = false;
-      });
+      if (!cancelled()) _chart = matched;
     } catch (_) {
+      // Keep the rows that were already matched.
+      if (!cancelled()) _matchFailed = true;
+    } finally {
       if (mounted && serial == _serial) setState(() => _matching = false);
     }
+  }
+
+  void _retryMatching() {
+    if (_matching) return;
+    setState(() {
+      _matching = true;
+      _matchFailed = false;
+    });
+    unawaited(_match(force: true));
   }
 
   @override
@@ -1815,7 +1825,7 @@ class _LargeScreenChartPageState extends State<LargeScreenChartPage>
     final entries = _chart.entries;
     final (playable, slots) = chartPlaybackOrder(entries);
     return TvFocusRegion(
-      focusToken: (_chart.id, _matching),
+      focusToken: (_chart.id, _matching && playable.isEmpty),
       child: Stack(
         fit: StackFit.expand,
         children: <Widget>[
@@ -1864,11 +1874,27 @@ class _LargeScreenChartPageState extends State<LargeScreenChartPage>
                   ),
                 ),
               ),
-              if (_matching)
+              if (_matching && playable.isEmpty)
                 SliverToBoxAdapter(
                   child: Padding(
                     padding: EdgeInsets.fromLTRB(inset, 8, inset, 12),
                     child: TrText('正在载入排行榜…'),
+                  ),
+                ),
+              if (!_matching &&
+                  entries.isNotEmpty &&
+                  (_matchFailed || playable.isEmpty))
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(inset, 8, inset, 12),
+                    child: ChartLoadCard(
+                      large: true,
+                      loading: false,
+                      message: _matchFailed
+                          ? '榜单暂时连接不上'
+                          : '这些歌曲暂时匹配不到当前平台，可以重新匹配', // i18n:key
+                      onRetry: _retryMatching,
+                    ),
                   ),
                 ),
               SliverPadding(

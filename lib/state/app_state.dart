@@ -3592,74 +3592,69 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
     await catalog.loadHome(userId: _user.userId);
     if (_presentationDisposed) return;
     notifyListeners();
-    if (enableExternalCharts) {
+    if (enableExternalCharts || supportsMusic(MusicCapability.charts)) {
       unawaited(refreshDiscoveryCharts(force: force));
     }
   }
 
+  int _discoveryRequest = 0;
+
   Future<void> refreshDiscoveryCharts({bool force = false}) async {
+    if (_presentationDisposed) return;
+    final request = ++_discoveryRequest;
     if (!hasNetworkProvider) {
       discoveryCharts = const [];
       discoveryChartsError = null;
+      discoveryChartsLoading = false;
+      notifyListeners();
       return;
     }
-    if (discoveryChartsLoading) {
-      // A platform switch during a slow chart load used to be dropped, leaving
-      // the new provider with no charts until the next manual retry.
-      _discoveryRefreshQueued = true;
-      return;
+    final connection = activeContentKey;
+    final loaded = <String, MusicChart>{};
+    bool current() =>
+        !_presentationDisposed &&
+        request == _discoveryRequest &&
+        connection == activeContentKey;
+
+    void publish(List<MusicChart> charts) {
+      if (!current()) return;
+      final previous = loaded.length;
+      for (final chart in charts) {
+        loaded.putIfAbsent(chart.id, () => chart);
+      }
+      if (loaded.length == previous) return;
+      discoveryCharts = _sortDiscoveryCharts(loaded.values);
+      notifyListeners();
     }
-    final String connection = activeContentKey;
+
     discoveryChartsLoading = true;
     discoveryChartsError = null;
     notifyListeners();
     try {
       if (force) await catalog.invalidateDiscoveryCharts();
-      final externalFuture = catalog.discoveryCharts().catchError(
-        (_) => const <MusicChart>[],
-      );
-      try {
-        final provider = await catalog.providerCharts();
-        if (connection != activeContentKey) {
-          _discoveryRefreshQueued = true;
-          return;
-        }
-        if (provider.isNotEmpty) {
-          discoveryCharts = _sortDiscoveryCharts(provider);
-          notifyListeners();
-        }
-      } catch (_) {
-        // External charts remain available when the music provider is offline.
+      if (!current()) return;
+      await Future.wait([
+        if (enableExternalCharts) catalog.discoveryCharts(onLoaded: publish),
+        catalog.providerCharts(onLoaded: publish),
+      ]);
+      if (current() && discoveryCharts.isEmpty) {
+        discoveryChartsError = '暂无榜单数据';
       }
-
-      final external = await externalFuture;
-      if (connection != activeContentKey) {
-        _discoveryRefreshQueued = true;
-        return;
-      }
-      if (external.isNotEmpty) {
-        final ids = discoveryCharts.map((chart) => chart.id).toSet();
-        discoveryCharts = _sortDiscoveryCharts(<MusicChart>[
-          ...discoveryCharts,
-          ...external.where((chart) => ids.add(chart.id)),
-        ]);
-      }
-      if (discoveryCharts.isEmpty) discoveryChartsError = '暂无榜单数据';
     } catch (_) {
-      if (connection == activeContentKey && discoveryCharts.isEmpty) {
+      if (current() && discoveryCharts.isEmpty) {
         discoveryChartsError = '榜单暂时连接不上';
       }
     } finally {
-      discoveryChartsLoading = false;
-      notifyListeners();
-      if (_discoveryRefreshQueued) {
-        _discoveryRefreshQueued = false;
-        unawaited(refreshDiscoveryCharts());
+      if (request == _discoveryRequest && !_presentationDisposed) {
+        discoveryChartsLoading = false;
+        if (connection != activeContentKey) {
+          unawaited(refreshDiscoveryCharts());
+        } else {
+          notifyListeners();
+        }
       }
     }
   }
-
-  bool _discoveryRefreshQueued = false;
 
   List<MusicChart> _sortDiscoveryCharts(Iterable<MusicChart> charts) {
     final result = charts.toList();
@@ -4667,7 +4662,7 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
   int? _queueId;
 
   StationSession? _station;
-  int _heartModeRequest = 0;
+  int _stationRequest = 0;
 
   List<Track> get queue => _queueSnapshot ??= List<Track>.unmodifiable(_queue);
 
@@ -4802,16 +4797,27 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
   bool get currentLyricsSettled =>
       current != null && _lyricsTrackId == current!.id && !lyricsLoading;
 
+  /// Recommendation feeds can omit the length. Only consult the decoder
+  /// after it has switched away from the previous song.
+  Duration get playbackDuration {
+    final track = current;
+    if (track == null) return Duration.zero;
+    if (track.duration > Duration.zero) return track.duration;
+    if (!_realActive ||
+        audioEngine?.active != true ||
+        networkSources.isLiveStream(track)) {
+      return Duration.zero;
+    }
+    return audioEngine?.duration ?? Duration.zero;
+  }
+
   double get progress {
-    final Track? t = current;
-    if (t == null || t.duration.inMilliseconds == 0) return 0;
+    final total = playbackDuration.inMilliseconds;
+    if (total <= 0) return 0;
     // The seek rail and its time label read this on every tick, so it has to
     // be the engine's live position. [_position] is only copied across on the
     // tick itself and lags the audio by up to one interval.
-    return (precisePosition.inMilliseconds / t.duration.inMilliseconds).clamp(
-      0,
-      1,
-    );
+    return (precisePosition.inMilliseconds / total).clamp(0, 1);
   }
 
   /// The lyric being sung at [precisePosition], or null when there is none.
@@ -4850,8 +4856,7 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
   /// the position (a source that ran out of its local file, say) must not make
   /// the region already played look unbuffered.
   double get bufferedFraction {
-    final Track? t = current;
-    final int duration = t?.duration.inMilliseconds ?? 0;
+    final int duration = playbackDuration.inMilliseconds;
     if (duration <= 0) return 0;
     if (audioEngine == null) return 0;
     if (!_seekLimitedByBuffer) return 1;
@@ -4872,6 +4877,9 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
   /// shows how far that is. A local file, or a fully downloaded stream, is open
   /// end to end.
   double get seekLimitFraction {
+    // The buffer still describes the outgoing track during a source change.
+    // seekAsync checks the incoming buffer again once the decoder is ready.
+    if (!_realActive && _audioOpening != null) return 1;
     if (!_seekLimitedByBuffer) return 1;
     final double buffered = bufferedFraction;
     final double played = progress;
@@ -4923,15 +4931,10 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
   /// is seeded by the song that is playing; each later batch continues from
   /// the last recommendation, so a refill advances the list instead of asking
   /// for the same sample again.
-  Future<bool> startHeartMode() async {
+  Future<bool> startHeartMode({bool Function()? isCancelled}) async {
     final Playlist? liked = collections.liked;
     if (liked == null || _presentationDisposed) return false;
-    final request = ++_heartModeRequest;
-    final generation = _generation;
-    final track = current;
-    final wasPlaying = _playing;
-    final owner = activeContentKey;
-    String? seed = track?.id;
+    String? seed = current?.id;
     Future<List<Track>> load() async {
       final List<Track> batch = await catalog.heartModeTracks(
         liked,
@@ -4943,9 +4946,26 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
       return batch;
     }
 
-    final List<Track> first = await load();
+    return _startStation(load, isCancelled: isCancelled);
+  }
+
+  Future<bool> startPersonalFm({bool Function()? isCancelled}) =>
+      _startStation(catalog.personalFmTracks, isCancelled: isCancelled);
+
+  /// Only the latest station choice can replace the listener's queue.
+  Future<bool> _startStation(
+    Future<List<Track>> Function() load, {
+    bool Function()? isCancelled,
+  }) async {
+    final request = ++_stationRequest;
+    final generation = _generation;
+    final track = current;
+    final wasPlaying = _playing;
+    final owner = activeContentKey;
+    final first = await load().timeout(const Duration(seconds: 20));
     if (_presentationDisposed ||
-        request != _heartModeRequest ||
+        request != _stationRequest ||
+        (isCancelled?.call() ?? false) ||
         generation != _generation ||
         current != track ||
         _playing != wasPlaying ||
@@ -5281,16 +5301,16 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
     // the queue position, the shown metadata and the position on the song that is
     // about to be heard.
     _leavePresentedMix();
-    final Duration target = current!.duration * clampSeekFraction(fraction);
+    final Duration target = playbackDuration * clampSeekFraction(fraction);
     _position = target;
     _notePlayheadMoved();
+    final request = ++_seekRequest;
     if (_realActive) {
       _optimisticSeek = target;
       _optimisticSeekGeneration = _generation;
       _optimisticSeekClock
         ..reset()
         ..start();
-      final request = ++_seekRequest;
       final generation = _generation;
       final listeningRevision = ++_listeningRevision;
       _pendingListeningSeek = listeningRevision;
@@ -5339,12 +5359,14 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
     seek(fraction);
     final opening = _audioOpening;
     if (opening == null || _realActive) return;
+    final request = _seekRequest;
     try {
       await opening;
     } catch (_) {
       return;
     }
     if (_presentationDisposed ||
+        request != _seekRequest ||
         sourceGeneration != _generation ||
         current?.id != trackId ||
         !_realActive) {
@@ -5492,12 +5514,10 @@ class AppState extends ChangeNotifier with BuildSafeNotifier {
 
   /// Relative seek used by the keyboard shortcuts.
   void seekBy(Duration delta) {
-    final Track? t = current;
-    if (t == null) return;
-    final int total = t.duration.inMilliseconds;
+    final int total = playbackDuration.inMilliseconds;
     if (total <= 0) return;
     final int target = (precisePosition + delta).inMilliseconds.clamp(0, total);
-    seek(target / total);
+    unawaited(seekAsync(target / total));
   }
 
   void toggleShuffle() {
