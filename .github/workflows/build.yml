@@ -125,6 +125,17 @@ jobs:
           update: false
           path-type: inherit
           install: make nasm diffutils git perl unzip
+      - name: Expose MSYS2 utilities to Flutter bootstrap
+        shell: pwsh
+        run: |
+          $candidates = @(
+            'C:\msys64\usr\bin\unzip.exe',
+            'C:\msys32\usr\bin\unzip.exe',
+            "$env:RUNNER_TEMP\msys64\usr\bin\unzip.exe"
+          )
+          $unzip = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $unzip) { throw 'MSYS2 unzip.exe was not installed' }
+          Add-Content -Path $env:GITHUB_PATH -Value (Split-Path $unzip)
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
