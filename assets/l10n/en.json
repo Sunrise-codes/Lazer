@@ -1613,5 +1613,11 @@
   "Web Audio DSP 状态": "Web Audio DSP status",
   "Web Audio DSP 已就绪": "Web Audio DSP ready",
   "Web Audio DSP 未就绪": "Web Audio DSP not ready",
-  "前级增益": "Preamp gain"
+  "前级增益": "Preamp gain",
+  "复制图片": "Copy image",
+  "正在复制…": "Copying…",
+  "再次复制": "Copy again",
+  "歌词图片已复制": "Lyrics image copied",
+  "当前平台不支持复制图片。": "Image copying is not supported on this platform.",
+  "复制失败，请检查剪贴板权限或稍后重试。": "Copy failed. Check clipboard permission or try again later."
 }
