@@ -201,6 +201,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "0.3.1"
+  equatable:
+    dependency: transitive
+    description:
+      name: equatable
+      sha256: ea36e500cbf0ec18361deabca755434f73e42fe53c5130021c7e2d6b5ebe1702
+      url: "https://pub.dev"
+    source: hosted
+    version: "3.0.0"
   fake_async:
     dependency: transitive
     description:
@@ -479,6 +487,22 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "0.2.2"
+  imclipboard:
+    dependency: "direct main"
+    description:
+      name: imclipboard
+      sha256: c5a20b0215afb2770897a739ccaaff572f5d9c3f50c3058574c5add5457e3a5b
+      url: "https://pub.dev"
+    source: hosted
+    version: "0.3.3"
+  imcodec:
+    dependency: transitive
+    description:
+      name: imcodec
+      sha256: "32c69477aa947a93f2649bb7af72954b29cfebc698b138af70b3c4f7350e3520"
+      url: "https://pub.dev"
+    source: hosted
+    version: "0.5.10"
   integration_test:
     dependency: "direct main"
     description: flutter
@@ -780,6 +804,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "7.0.2"
+  photometadata:
+    dependency: transitive
+    description:
+      name: photometadata
+      sha256: "54ecbde8c0d3292aacffdcc7a289c92e069443c0a51e7e666c704bfb04b87195"
+      url: "https://pub.dev"
+    source: hosted
+    version: "0.1.1"
   pinenacl:
     dependency: transitive
     description:
@@ -1232,6 +1264,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "3.1.4"
+  zcodec:
+    dependency: transitive
+    description:
+      name: zcodec
+      sha256: "6904484ec9c0165da5f0b76f802c39c21e69be65f8389d7a04826c74531d3735"
+      url: "https://pub.dev"
+    source: hosted
+    version: "0.2.6"
   zxing2:
     dependency: "direct main"
     description:
