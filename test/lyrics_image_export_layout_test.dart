@@ -25,6 +25,7 @@ Future<void> _pumpDialog(WidgetTester tester, Size size) async {
 
   await tester.pumpWidget(
     MaterialApp(
+      showSemanticsDebugger: false,
       theme: buildAppleTheme(),
       home: const LyricImageDialog(track: _track, lines: _lines),
     ),
