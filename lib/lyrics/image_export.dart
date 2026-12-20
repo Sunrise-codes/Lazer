@@ -440,33 +440,61 @@ class _LyricImageDialogState extends State<LyricImageDialog>
     );
     return Padding(
       padding: const EdgeInsets.all(16),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _status(),
-          if (MediaQuery.textScalerOf(context).scale(14) > 20)
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                save,
-                const SizedBox(height: 8),
-                copy,
-                const SizedBox(height: 8),
-                back,
-              ],
-            )
-          else
-            Row(
-              children: [
-                back,
-                const SizedBox(width: 12),
-                Expanded(child: save),
-                const SizedBox(width: 8),
-                Expanded(child: copy),
-              ],
-            ),
-        ],
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          // The old single-row layout leaves too little room for the two
+          // labelled actions on a phone. Keep it for the desktop-sized
+          // dialog, but give the primary actions their own row when the
+          // available footer width becomes compact.
+          final bool largeText =
+              MediaQuery.textScalerOf(context).scale(14) > 20;
+          final bool stackAll = largeText || constraints.maxWidth < 320;
+          final bool compact = stackAll || constraints.maxWidth < 440;
+
+          Widget primaryActions() => Row(
+            children: [
+              Expanded(child: save),
+              const SizedBox(width: 8),
+              Expanded(child: copy),
+            ],
+          );
+
+          Widget stackedActions() => Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              save,
+              const SizedBox(height: 8),
+              copy,
+              const SizedBox(height: 8),
+              back,
+            ],
+          );
+
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _status(),
+              if (stackAll)
+                stackedActions()
+              else if (compact)
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [primaryActions(), const SizedBox(height: 8), back],
+                )
+              else
+                Row(
+                  children: [
+                    back,
+                    const SizedBox(width: 12),
+                    Expanded(child: save),
+                    const SizedBox(width: 8),
+                    Expanded(child: copy),
+                  ],
+                ),
+            ],
+          );
+        },
       ),
     );
   }
