@@ -107,7 +107,9 @@ Web 版直接由本仓库的 `lib/main.dart` 编译，和桌面、移动端共�
 
 ### 自动部署
 
-`.github/workflows/web-demo.yml` 在每次推送 `nextgen`（以及 `v*` 标签）时编译 Web 构建、打包成 Vercel Build Output API 目录并 `vercel deploy --prebuilt --prod`，站点 [player.naominet.dev](https://player.naominet.dev)（Vercel 项目 `lazer_demo` 的自定义域名）不需要本机参与。仓库需要配置 `VERCEL_TOKEN`（Vercel → Account Settings → Tokens）；未配置时工作流只构建不部署，并在日志里给出告警。PR 只跑构建和产物校验。
+`Sunrise-codes/Lazer` 的 `Web demo` 工作流在推送 `nextgen` 或 `v*` 标签时构建并校验播放器。PR 只跑构建和校验。
+
+发布凭据目前保存在 `chuxuehaocai/Lazer`。该仓库的 `Web demo` 每 10 分钟检查一次新仓库最近通过校验的提交。线上版本落后时，它会调用新仓库的工作流构建指定提交，核对产物后发布到 Vercel 项目 `lazer_demo`。也可以手动运行该工作流立即同步。在 [player-build.json](https://player.naominet.dev/player-build.json) 可查看线上提交。若在新仓库配置 `VERCEL_TOKEN`，新仓库会直接发布。
 
 ### 本机部署
 

@@ -1,8 +1,7 @@
 name: Web demo
 
-# Every commit on the release branch rebuilds https://player.naominet.dev from
-# this checkout. Vercel's own builders have no Flutter, so the bundle is compiled
-# here and only the finished Build Output directory is uploaded.
+# Build player.naominet.dev from the triggering Sunrise-codes/Lazer commit.
+# Vercel's builders have no Flutter, so publish only the verified Build Output.
 on:
   push:
     branches: [nextgen]
@@ -10,6 +9,16 @@ on:
   pull_request:
     branches: [nextgen]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      source_sha:
+        description: Verified Sunrise-codes/Lazer commit to package for the publisher
+        required: true
+        type: string
+      source_ref:
+        description: Branch or release tag of that commit
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -27,16 +36,26 @@ env:
   VERCEL_PROJECT_ID: prj_4G5sAItdYPHxXo6DX0Dfjy2bvr7v
   # Tags stamp the release version; the branch name is rejected by BuildInfo,
   # which then keeps its pubspec fallback. Same rule as build.yml.
-  LAZER_VERSION: ${{ github.ref_name }}
+  # A reusable workflow sees the caller's repository, ref and SHA.
+  LAZER_VERSION: ${{ inputs.source_ref || github.ref_name }}
+  LAZER_COMMIT: ${{ inputs.source_sha || github.sha }}
 
 jobs:
   web:
-    name: Build and deploy the browser build
+    name: Build the browser bundle
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    env:
+      DIRECT_DEPLOY: >-
+        ${{ github.repository == 'Sunrise-codes/Lazer' &&
+            !inputs.source_sha &&
+            github.event_name != 'pull_request' &&
+            (github.ref == 'refs/heads/nextgen' || startsWith(github.ref, 'refs/tags/v')) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          repository: ${{ inputs.source_sha && 'Sunrise-codes/Lazer' || github.repository }}
+          ref: ${{ env.LAZER_COMMIT }}
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -53,8 +72,8 @@ jobs:
       - name: Build the browser bundle
         run: >-
           flutter build web --release --no-pub --no-wasm-dry-run --no-web-resources-cdn
-          --dart-define=LAZER_COMMIT=${{ github.sha }}
-          --dart-define=LAZER_VERSION=${{ env.LAZER_VERSION }}
+          --dart-define=LAZER_COMMIT="$LAZER_COMMIT"
+          --dart-define=LAZER_VERSION="$LAZER_VERSION"
       - name: Check the bundle is self-contained
         run: |
           set -euo pipefail
@@ -73,25 +92,34 @@ jobs:
         run: node ci/vercel-web/verify-output.js
       - name: Decode the bundled fonts with both browser engines
         run: node ci/vercel-web/verify-fonts.mjs
-      - name: Link the Vercel project
-        if: github.event_name != 'pull_request'
-        # The CLI reads either .vercel/project.json or these two variables; write
-        # the file so a change in that behaviour cannot break the deploy.
+      - name: Record the source of the player build
+        if: inputs.source_sha || env.DIRECT_DEPLOY == 'true'
         run: |
-          mkdir -p .vercel
-          printf '{"projectId":"%s","orgId":"%s"}' "$VERCEL_PROJECT_ID" "$VERCEL_ORG_ID" > .vercel/project.json
-          cat .vercel/project.json
+          test "$(git rev-parse HEAD)" = "$LAZER_COMMIT"
+          jq -n --arg sha "$LAZER_COMMIT" --arg ref "$LAZER_VERSION" \
+            '{repository: "Sunrise-codes/Lazer", sha: $sha, ref: $ref}' \
+            > .vercel/output/static/player-build.json
+      - name: Pass the verified bundle to the publisher
+        if: inputs.source_sha
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: player-web
+          path: .vercel/output/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
       - name: Deploy the prebuilt output
         id: deploy
-        if: github.event_name != 'pull_request'
+        if: env.DIRECT_DEPLOY == 'true'
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
         run: |
           set -euo pipefail
           if [ -z "${VERCEL_TOKEN:-}" ]; then
-            echo "::warning::VERCEL_TOKEN is not configured; the site was built and packed but not deployed."
+            echo "The player publisher will pick up this verified commit." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
+          printf '{"projectId":"%s","orgId":"%s"}' "$VERCEL_PROJECT_ID" "$VERCEL_ORG_ID" > .vercel/project.json
           npx --yes --package "vercel@${VERCEL_CLI_VERSION}" \
             vercel deploy --prebuilt --prod --yes --token "$VERCEL_TOKEN"
           echo "deployed=true" >> "$GITHUB_OUTPUT"
