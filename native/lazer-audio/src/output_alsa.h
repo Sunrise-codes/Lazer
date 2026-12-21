@@ -1,5 +1,5 @@
-/* Direct ALSA hw PCM output. This backend intentionally opens only hw: device names: it must not
- * route through plughw, default, dmix, PulseAudio, or PipeWire plugins. */
+/* ALSA PCM output. Ordinary desktop playback can use a shared mixer. Exclusive,
+ * bit-perfect and direct DSD requests require a hardware device. */
 #ifndef LAZER_AUDIO_OUTPUT_ALSA_H
 #define LAZER_AUDIO_OUTPUT_ALSA_H
 

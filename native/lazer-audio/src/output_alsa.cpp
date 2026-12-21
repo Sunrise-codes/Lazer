@@ -1,5 +1,5 @@
 #include "output_alsa.h"
-#include "internal.h"
+#include "log_proxy.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -228,6 +228,8 @@ bool validBitPerfectSource(const StreamDescription &source) {
 
 struct ConfiguredPcm {
     snd_pcm_t *pcm = nullptr;
+    // Keep device-open errors separate from format negotiation failures.
+    int openError = 0;
     snd_pcm_format_t format = SND_PCM_FORMAT_UNKNOWN;
     unsigned int rate = 0;
     unsigned int channels = 0;
@@ -242,8 +244,9 @@ bool tryOpenConfigured(const std::string &device, unsigned int rate, unsigned in
     std::string &failure) {
     snd_pcm_t *pcm = nullptr;
     int result = snd_pcm_open(&pcm, device.c_str(), SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK);
+    configured.openError = result < 0 ? result : 0;
     if (result < 0) {
-        failure = alsaErrorText("could not open ALSA hardware PCM", result);
+        failure = alsaErrorText("snd_pcm_open", result) + " (" + std::to_string(result) + ")";
         return false;
     }
 
@@ -397,6 +400,7 @@ bool tryOpenNativeDsdConfigured(const std::string &device,
                 request.bufferMillis, configured, failure)) {
             return true;
         }
+        if (configured.openError != 0) return false;
     }
     return false;
 }
@@ -564,15 +568,12 @@ int32_t AlsaOutput::open(const AudioOutputRequest &request, const StreamDescript
         return LazerAudioErrorUnsupported;
     }
 
-#if defined(LAZER_AUDIO_TEST_ALLOW_ALSA_NULL)
     std::string device = selectAlsaOutputDevice(request.deviceId, request.exclusive,
         request.bitPerfect, request.requireDoP, request.requireNativeDsd);
+#if defined(LAZER_AUDIO_TEST_ALLOW_ALSA_NULL)
     const bool testNativeDsdNull = request.requireNativeDsd &&
         device == "lazer-test:alsa-null";
     if (testNativeDsdNull) device = "null";
-#else
-    const std::string device = selectAlsaOutputDevice(request.deviceId, request.exclusive,
-        request.bitPerfect, request.requireDoP, request.requireNativeDsd);
 #endif
     if ((request.requireDoP || request.requireNativeDsd) && !isHwDeviceName(device)
 #if defined(LAZER_AUDIO_TEST_ALLOW_ALSA_NULL)
@@ -627,23 +628,48 @@ int32_t AlsaOutput::open(const AudioOutputRequest &request, const StreamDescript
 
     ConfiguredPcm configured;
     std::string lastFailure;
-    bool found = false;
-    if (request.requireNativeDsd) {
-        found = tryOpenNativeDsdConfigured(device, request, source, configured, lastFailure);
-    } else {
+    const auto tryDevice = [&](const std::string &name) {
+        if (request.requireNativeDsd) {
+            return tryOpenNativeDsdConfigured(name, request, source, configured, lastFailure);
+        }
         for (const unsigned int rate : rates) {
             for (const unsigned int channelCount : channels) {
                 for (const FormatChoice &format : formats) {
-                    if (tryOpenConfigured(device, rate, channelCount, format,
+                    if (tryOpenConfigured(name, rate, channelCount, format,
                         request.bufferMillis, configured, lastFailure)) {
-                        found = true;
-                        break;
+                        return true;
                     }
+                    if (configured.openError != 0) return false;
                 }
-                if (found) break;
             }
-            if (found) break;
         }
+        return false;
+    };
+
+    bool found = tryDevice(device);
+    // Some desktops still route default through dmix while PipeWire owns the
+    // card. Only the shared system default may switch routes. The direct-output
+    // checks above already reject shared devices for exclusive and strict modes.
+    if (!found && device == "default" && configured.openError == -EBUSY) {
+        std::string failures = "ALSA " + device + ": " + lastFailure;
+        for (const char *fallback : {"pipewire", "pulse"}) {
+            if (tryDevice(fallback)) {
+                device = fallback;
+                found = true;
+                break;
+            }
+            failures += "; ALSA ";
+            failures += fallback;
+            failures += ": " + lastFailure;
+        }
+        if (!found) {
+            error = std::move(failures);
+            return LazerAudioErrorDevice;
+        }
+    }
+    if (!found && configured.openError != 0) {
+        error = "ALSA " + device + ": " + lastFailure;
+        return LazerAudioErrorDevice;
     }
     if (!found) {
         error = request.requireDoP
