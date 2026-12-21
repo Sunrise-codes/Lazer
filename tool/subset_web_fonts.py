@@ -1,22 +1,21 @@
-"""Build the MiSans subsets that ship with the web build.
+"""Build the MiSans subsets that ship with the web and native builds.
 
-The browser has no system font fallback for CanvasKit, so every glyph the UI
-can show has to be inside the bundled font.  The full MiSans files cover 29.5k
-glyphs and weigh ~8 MB each, which is 22 MB of font traffic on first load.
-This script keeps the repertoire the client actually needs:
+The full MiSans files cover 29.5k glyphs and weigh ~8 MB each, which is 22 MB
+of font traffic on first load and ~30 MB in every desktop/mobile package.  This
+script keeps the repertoire the client actually needs:
 
 * the complete GB2312 set, so ordinary Chinese metadata keeps rendering;
 * Big5 level-1 and JIS level-1, for traditional Chinese and Japanese titles;
 * every character that appears in the Dart sources and the l10n assets;
 * Latin/Greek/Cyrillic, punctuation, box drawing and common symbols.
 
-The result is written to ``web/assets/assets/fonts``.  Flutter copies the
-``web`` directory over the generated bundle last, so every ``flutter build
-web`` ships these files in place of the full ones.  Native builds read
-``assets/fonts`` and keep the full glyph repertoire.
-
-TTF remains available to ordinary Flutter builds. The Vercel packer selects the
-WOFF2 equivalent without changing glyph coverage or any native font assets.
+The full upstream fonts live in ``assets/fonts/source`` and are not declared in
+pubspec.yaml, so they are never bundled.  The compact TTF subsets are written
+to ``assets/fonts`` (the paths ``pubspec.yaml`` declares and every Flutter
+build ships) and to ``web/assets/assets/fonts``; the WOFF2 equivalents are
+written to the web directory as well. Flutter copies the ``web`` directory over
+the generated bundle last, so every ``flutter build web`` ships those files in
+place of the native TTFs.
 
 Usage: pip install 'fonttools[woff]==4.60.1'
        python tool/subset_web_fonts.py
@@ -33,6 +32,8 @@ from fontTools.ttLib import TTFont
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT_DIR = os.path.join(ROOT, "web", "assets", "assets", "fonts")
+NATIVE_DIR = os.path.join(ROOT, "assets", "fonts")
+SOURCE_DIR = os.path.join(NATIVE_DIR, "source")
 FAMILIES = ("Regular", "Medium", "Semibold", "Bold")
 
 # Ranges that are cheap and keep Latin metadata, symbols and lyric punctuation
@@ -119,9 +120,11 @@ def build_charset(cmap: dict[int, str]) -> set[str]:
 
 def main() -> int:
     os.makedirs(OUT_DIR, exist_ok=True)
+    os.makedirs(NATIVE_DIR, exist_ok=True)
     for family in FAMILIES:
-        source = os.path.join(ROOT, "assets", "fonts", f"MiSans-{family}.ttf")
-        target = os.path.join(OUT_DIR, f"MiSans-{family}.ttf")
+        source = os.path.join(SOURCE_DIR, f"MiSans-{family}.ttf")
+        native_target = os.path.join(NATIVE_DIR, f"MiSans-{family}.ttf")
+        web_target = os.path.join(OUT_DIR, f"MiSans-{family}.ttf")
         font = TTFont(source, recalcTimestamp=False)
         charset = build_charset(font.getBestCmap())
         options = subset.Options()
@@ -140,14 +143,15 @@ def main() -> int:
         subsetter.subset(font)
         # Keep the committed subsets byte-for-byte reproducible.
         font["head"].modified = 0
-        font.save(target)
-        web_target = os.path.splitext(target)[0] + ".woff2"
-        font.flavor = "woff2"
+        font.save(native_target)
         font.save(web_target)
+        woff2_target = os.path.splitext(web_target)[0] + ".woff2"
+        font.flavor = "woff2"
+        font.save(woff2_target)
         print(
             f"{family}: {len(charset)} codepoints, "
-            f"TTF {os.path.getsize(target):,} bytes, "
-            f"WOFF2 {os.path.getsize(web_target):,} bytes -> {web_target}"
+            f"TTF {os.path.getsize(native_target):,} bytes -> {native_target}, "
+            f"WOFF2 {os.path.getsize(woff2_target):,} bytes -> {woff2_target}"
         )
     return 0
 

@@ -57,7 +57,9 @@ obtained or the assets have been removed.
 
 ## MiSans
 
-`assets/fonts/MiSans-*.ttf` contains MiSans by Xiaomi. It is governed by the
+`assets/fonts/MiSans-*.ttf` (shipped subsets) and
+`assets/fonts/source/MiSans-*.ttf` (full upstream sources) contain MiSans by
+Xiaomi. They are governed by the
 MiSans Fonts Intellectual Property License Agreement, not by this repository's
 AGPL license:
 

@@ -50,6 +50,30 @@ configure_args=(
     --disable-avdevice
     --disable-avfilter
     --disable-swscale
+    # Ship the same minimal decoder set as the Android/iOS SDKs. The full
+    # default FFmpeg build carries every encoder, muxer, hwaccel, protocol and
+    # codec, which made each desktop package tens of megabytes larger while the
+    # engine only decodes the formats the app can open.
+    --disable-everything
+    --enable-small
+    --disable-network
+    --disable-protocols
+    --enable-protocol=file
+    --disable-devices
+    --disable-zlib
+    --disable-bzlib
+    --disable-lzma
+    --enable-avformat
+    --enable-avcodec
+    --enable-avutil
+    --enable-swresample
+    --enable-demuxer=dsf
+    --enable-demuxer=iff
+    --enable-decoder=dsd_lsbf_planar,dsd_msbf_planar,dst
+    --enable-demuxer=aac,mp3,mov,flac,ogg,wav,matroska,ape,asf,wv
+    --enable-decoder=aac,mp3,mp3float,flac,vorbis,opus,alac,ape,wmav1,wmav2,wmalossless,wavpack
+    '--enable-decoder=pcm*'
+    --enable-parser=aac,aac_latm,mpegaudio,flac,vorbis,opus
 )
 case "$platform" in
     MINGW*|MSYS*|CYGWIN*)
@@ -83,6 +107,20 @@ if ! ./configure "${configure_args[@]}" 2>&1 | tee "$work_root/configure.log"; t
     fi
     exit 1
 fi
+
+# DSF has its own demuxer, while DFF (including DST-in-DFF) is handled by IFF.
+# Keep this explicit: the minimal profile can configure and build successfully
+# while a required demuxer or decoder silently remains disabled.
+for component in CONFIG_DSF_DEMUXER CONFIG_IFF_DEMUXER CONFIG_MOV_DEMUXER \
+    CONFIG_MP3_DEMUXER CONFIG_FLAC_DEMUXER CONFIG_OGG_DEMUXER CONFIG_WAV_DEMUXER \
+    CONFIG_AAC_DECODER CONFIG_MP3FLOAT_DECODER CONFIG_FLAC_DECODER CONFIG_ALAC_DECODER \
+    CONFIG_VORBIS_DECODER CONFIG_OPUS_DECODER CONFIG_PCM_S16LE_DECODER CONFIG_FILE_PROTOCOL; do
+    if ! grep -qE "^#define ${component} 1$" config_components.h; then
+        echo "The desktop FFmpeg configuration is missing required $component." >&2
+        exit 1
+    fi
+done
+
 make -j"${FFMPEG_BUILD_JOBS:-2}"
 make install
 

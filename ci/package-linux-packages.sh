@@ -208,7 +208,7 @@ EOF
 
 deb_out="dist/Lazer-Linux-$arch.deb"
 rm -f -- "$deb_out"
-dpkg-deb --root-owner-group -Zxz --build "$deb_stage" "$deb_out"
+dpkg-deb --root-owner-group -Zxz -z9 --build "$deb_stage" "$deb_out"
 
 # ---- RPM package ------------------------------------------------------------
 topdir="$work/rpm"
@@ -261,7 +261,7 @@ EOF
 
 rpmbuild -bb \
   --define "_topdir $topdir" \
-  --define "_binary_payload w2.xzdio" \
+  --define "_binary_payload w9.xzdio" \
   "$topdir/SPECS/lazer.spec"
 
 built=$(find "$topdir/RPMS" -name '*.rpm' -type f -print -quit)

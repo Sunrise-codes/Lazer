@@ -120,6 +120,19 @@ mkdir -p "$appdir/usr/bin" "$repo/dist"
 cp -a "$bundle/." "$appdir/usr/bin/"
 mpv=$(ldconfig -p | awk '/libmpv\.so\.[12] / && !found { print $NF; found=1 }')
 test -n "$mpv"
+# linuxdeploy's bundled AppImage output plugin only forwards --comp (via
+# LDAI_COMP) to appimagetool, so it cannot select mksquashfs' highest zstd
+# level or a larger block. Extract the bundled appimagetool and drive it
+# directly once linuxdeploy has populated the AppDir with its dependencies.
+extract_root="$tools/linuxdeploy-extract"
+mkdir -p "$extract_root"
+(cd "$extract_root" && "$linuxdeploy" --appimage-extract > /dev/null)
+appimagetool="$extract_root/squashfs-root/plugins/linuxdeploy-plugin-appimage/usr/bin/appimagetool"
+if [[ ! -x "$appimagetool" ]]; then
+  echo "The linuxdeploy bundle has no executable appimagetool at $appimagetool" >&2
+  exit 1
+fi
+
 export APPIMAGE_EXTRACT_AND_RUN=1
 export DEPLOY_GTK_VERSION=3
 filename="Lazer-Linux-$arch.AppImage"
@@ -137,7 +150,21 @@ export PATH="$tools:$PATH"
   --desktop-file "$repo/ci/linux/lazer.desktop" \
   --icon-file "$repo/macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_256.png" \
   --custom-apprun "$repo/ci/linux/AppRun" \
-  --plugin gtk --output appimage
+  --plugin gtk
+
+# zstd level 22 with 1 MiB squashfs blocks is the smallest profile the bundled
+# mksquashfs accepts; appimagetool's default is level 3 with 128 KiB blocks.
+# The 1 MiB read unit trades a little startup time for a noticeably smaller
+# package; decompression itself remains fast.
+ARCH="$arch" OUTPUT="$repo/dist/$filename" \
+  "$appimagetool" \
+    --comp zstd \
+    --mksquashfs-opt=-Xcompression-level \
+    --mksquashfs-opt=22 \
+    --mksquashfs-opt=-b \
+    --mksquashfs-opt=1M \
+    --runtime-file "$runtime" \
+    "$appdir"
 chmod +x "$OUTPUT"
 find "$appdir/usr/lib" -name 'libmpv.so*' -print -quit | grep -q .
 require_file "$appdir/usr/bin/lib/liblazer-audio.so"

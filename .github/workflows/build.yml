@@ -175,7 +175,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Could not build the native probe suite' }
           ctest --test-dir build/native-probes -C Release --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw 'The native probe suite failed' }
-      - run: flutter build windows --release --no-pub --dart-define=LAZER_COMMIT=${{ github.sha }} --dart-define=LAZER_VERSION=${{ env.LAZER_VERSION }}
+      - run: flutter build windows --release --no-pub --split-debug-info=build/symbols/windows --dart-define=LAZER_COMMIT=${{ github.sha }} --dart-define=LAZER_VERSION=${{ env.LAZER_VERSION }}
       - name: Verify native audio and FFmpeg in the Windows bundle
         shell: pwsh
         run: |
@@ -343,7 +343,7 @@ jobs:
           cp "$native/"*.dylib "$stage/"
           test -f "$stage/liblazer-audio.dylib"
           test -f "$stage/liblazer-audio-bridge.dylib"
-      - run: flutter build macos --release --no-pub --dart-define=LAZER_COMMIT=${{ github.sha }} --dart-define=LAZER_VERSION=${{ env.LAZER_VERSION }}
+      - run: flutter build macos --release --no-pub --split-debug-info=build/symbols/macos --dart-define=LAZER_COMMIT=${{ github.sha }} --dart-define=LAZER_VERSION=${{ env.LAZER_VERSION }}
       - name: Package App with executable permissions and framework symlinks
         shell: bash
         run: |
@@ -367,7 +367,7 @@ jobs:
           done
           python3 ci/verify-package-contents.py "$app"
           mkdir -p dist
-          ditto -c -k --sequesterRsrc --keepParent "$app" dist/Lazer-macOS-${{ matrix.arch }}.zip
+          ditto -c -k --sequesterRsrc --keepParent --zlibCompressionLevel 9 "$app" dist/Lazer-macOS-${{ matrix.arch }}.zip
           (cd dist && shasum -a 256 Lazer-macOS-${{ matrix.arch }}.zip > Lazer-macOS-${{ matrix.arch }}.zip.sha256)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -477,7 +477,7 @@ jobs:
             exit 1
           fi
           mv -- "$archive.part" "$archive"
-      - run: flutter build linux --release --no-pub --target-platform ${{ matrix.flutter_target }} --dart-define=LAZER_COMMIT=${{ github.sha }} --dart-define=LAZER_VERSION=${{ env.LAZER_VERSION }}
+      - run: flutter build linux --release --no-pub --split-debug-info=build/symbols/linux-${{ matrix.bundle_arch }} --target-platform ${{ matrix.flutter_target }} --dart-define=LAZER_COMMIT=${{ github.sha }} --dart-define=LAZER_VERSION=${{ env.LAZER_VERSION }}
       - name: Stage native audio and FFmpeg into the Linux bundle
         run: |
           set -euo pipefail
@@ -611,7 +611,7 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             export ORG_GRADLE_PROJECT_lazerRequireReleaseSigning=true
           fi
-          flutter build apk --release --no-pub --target-platform android-arm,android-arm64 \
+          flutter build apk --release --no-pub --split-debug-info=build/symbols/android --target-platform android-arm,android-arm64 \
             --dart-define=LAZER_COMMIT=${{ github.sha }} \
             --dart-define=LAZER_VERSION=${{ env.LAZER_VERSION }}
       - name: Verify Android Audio Engine is bundled
@@ -678,6 +678,7 @@ jobs:
           build_name="$(awk '/^version: / { split($2, version, /[-+]/); print version[1] }' pubspec.yaml)"
           [[ "$build_name" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           flutter build ios --release --no-codesign --no-pub --build-name="$build_name" \
+            --split-debug-info=build/symbols/ios \
             --dart-define=LAZER_COMMIT=${{ github.sha }} \
             --dart-define=LAZER_VERSION=${{ env.LAZER_VERSION }}
       - name: Verify app and extension bundle metadata
@@ -689,7 +690,7 @@ jobs:
           test -d build/ios/iphoneos/Runner.app
           mkdir -p dist/ios/Payload
           ditto build/ios/iphoneos/Runner.app dist/ios/Payload/Runner.app
-          (cd dist/ios && zip -qry ../Lazer-iOS-aarch64.ipa Payload)
+          (cd dist/ios && zip -9 -qry ../Lazer-iOS-aarch64.ipa Payload)
           unzip -l dist/Lazer-iOS-aarch64.ipa | grep 'Payload/Runner.app/Info.plist'
           # Gate on the binary from the finished IPA, not only the build tree.
           python3 ci/verify-ios-bundle.py --ipa dist/Lazer-iOS-aarch64.ipa

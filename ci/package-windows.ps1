@@ -45,7 +45,39 @@ Get-ChildItem -LiteralPath $crt.FullName -Filter '*.dll' | ForEach-Object {
 python ci/verify-package-contents.py $release
 if ($LASTEXITCODE -ne 0) { throw 'Windows bundle contains excluded FFmpeg materials' }
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
-$archive = Join-Path $OutputDirectory 'Lazer-Windows-x86_64.zip'
-Compress-Archive -Path (Join-Path $release '*') -DestinationPath $archive -CompressionLevel Optimal -Force
+$archive = [System.IO.Path]::GetFullPath((Join-Path $OutputDirectory 'Lazer-Windows-x86_64.zip'))
+Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
+
+# The bundle is almost all compressed executables, where Deflate's maximum
+# window and match settings still beat .NET's default Optimal level by a few
+# percent. GitHub's Windows runners ship 7-Zip; the .NET SmallestSize fallback
+# keeps local machines without it working. Both stay plain Deflate so the
+# in-app updater (Dart's archive package) can unpack the archive unchanged.
+$sevenZip = $null
+$sevenZipPaths = @((Join-Path $env:ProgramFiles '7-Zip\7z.exe'))
+if (${env:ProgramFiles(x86)}) {
+    $sevenZipPaths += (Join-Path ${env:ProgramFiles(x86)} '7-Zip\7z.exe')
+}
+$sevenZip = $sevenZipPaths | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if (-not $sevenZip) {
+    $sevenZipCommand = Get-Command '7z.exe' -ErrorAction SilentlyContinue
+    if ($sevenZipCommand) { $sevenZip = $sevenZipCommand.Source }
+}
+if ($sevenZip) {
+    Push-Location -LiteralPath $release
+    try {
+        & $sevenZip a -tzip -mx=9 -mm=Deflate -mfb=258 -mpass=15 -mmt=on $archive '*'
+        if ($LASTEXITCODE -ne 0) { throw "7-Zip failed with exit code $LASTEXITCODE" }
+    } finally {
+        Pop-Location
+    }
+} else {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $compressionLevel = [System.IO.Compression.CompressionLevel]::Optimal
+    if ([Enum]::GetNames([System.IO.Compression.CompressionLevel]) -contains 'SmallestSize') {
+        $compressionLevel = [System.IO.Compression.CompressionLevel]::SmallestSize
+    }
+    [System.IO.Compression.ZipFile]::CreateFromDirectory($release, $archive, $compressionLevel, $false)
+}
 $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
 "$hash  Lazer-Windows-x86_64.zip" | Set-Content -LiteralPath "$archive.sha256" -Encoding ascii

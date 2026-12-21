@@ -1998,7 +1998,7 @@ class _SettingsOverview extends StatelessWidget {
                       12 * AppleShape.scaleOf(context),
                     ),
                     child: Image.asset(
-                      'assets/antiresell.png',
+                      'assets/antiresell.webp',
                       width: double.infinity,
                       fit: BoxFit.cover,
                       filterQuality: FilterQuality.medium,

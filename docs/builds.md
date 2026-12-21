@@ -70,6 +70,41 @@ both sort below the final `2.0.0`. Package dependencies name the `t64` spellings
 Debian/Ubuntu moved to as alternatives, and the AGPL text ships in
 `/usr/share/doc/lazer/`.
 
+## Package size
+
+Every package ships the smallest payload and compression its format can carry
+without changing how it installs or updates:
+
+- Desktop FFmpeg is built from the same minimal decoder profile as the Android
+  and iOS SDKs (file protocol only, plus the demuxers, decoders and parsers the
+  engine opens), with `--enable-small`. The default FFmpeg build ships every
+  encoder, muxer, hwaccel and protocol, which added tens of megabytes to each
+  desktop installer. The configure step asserts the required DSF/IFF/MOV/MP3/
+  FLAC/OGG/WAV demuxers, AAC/MP3/FLAC/ALAC/Vorbis/Opus/PCM decoders and the file
+  protocol are present, so a mistyped profile fails at configure time instead of
+  silently dropping a format. The mobile FFmpeg scripts use the same size flag;
+  `PROFILE_REVISION` is `pcm-file-v3` to invalidate their cached SDKs.
+- Flutter release builds pass `--split-debug-info=build/symbols/<target>`. The
+  symbol files stay in the build tree and are not uploaded.
+- Windows: the installer uses Inno Setup's `lzma2/ultra64` level with 273 fast
+  bytes and `LZMAUseSeparateProcess=yes`; the portable ZIP uses 7-Zip's maximum
+  Deflate settings when available (falling back to .NET's `SmallestSize`). Both
+  compression paths write plain Deflate so Explorer and the in-app updater can
+  unpack the ZIP unchanged.
+- macOS: `ditto` writes the ZIP at zlib level 9. iOS: `zip -9`.
+- Linux: the AppImage is built by the bundled appimagetool with zstd level 22
+  and 1 MiB squashfs blocks (its default is level 3 with 128 KiB blocks); `.deb`
+  uses `dpkg-deb -Zxz -z9` and `.rpm` uses `_binary_payload w9.xzdio`.
+- Native builds ship the same MiSans subsets as the web build: the full ~8 MB
+  fonts live in `assets/fonts/source/` and are not declared in `pubspec.yaml`,
+  while `assets/fonts/MiSans-*.ttf` are ~2.4 MB subsets of GB2312, Big5 level 1,
+  JIS level 1 plus every character in the Dart and localisation sources. Run
+  `python tool/subset_web_fonts.py` after changing UI strings; the full fonts
+  remain the source of truth for the next regeneration. This removes about
+  21 MB of glyph data from every Windows, macOS, Linux, Android and iOS bundle.
+- The anti-resell illustration in settings ships as a ~120 KB WebP instead of
+  the ~1.5 MB PNG.
+
 ## Native audio engine
 
 The desktop playback engine ported from `master` (FFmpeg + WASAPI/ALSA/CoreAudio,

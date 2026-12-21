@@ -6,7 +6,7 @@ readonly FFMPEG_URL="https://github.com/FFmpeg/FFmpeg.git"
 readonly FFMPEG_REVISION="c6e28adabac09745f3406ffbf3833b8ac7f3f46a"
 readonly NDK_REVISION="${LAZER_ANDROID_NDK_VERSION:-28.2.13676358}"
 readonly ANDROID_API="24"
-readonly PROFILE_REVISION="pcm-file-v2"
+readonly PROFILE_REVISION="pcm-file-v3"
 
 if [[ $# -lt 1 || $# -gt 3 || -z "$1" ]]; then
     echo "Usage: $0 <install-prefix> [android-ndk-root] [arm64-v8a|armeabi-v7a|x86_64]" >&2
@@ -122,6 +122,7 @@ configure_args=(
     "--strip=$toolchain/bin/llvm-strip"
     --disable-autodetect
     --disable-everything
+    --enable-small
     --enable-static
     --disable-shared
     --enable-pic

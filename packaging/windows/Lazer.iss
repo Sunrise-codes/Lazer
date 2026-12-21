@@ -41,8 +41,13 @@ DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 OutputDir=dist
 OutputBaseFilename=Lazer-Windows-x86_64-Setup
-Compression=lzma2/max
+; Maximum LZMA2 level: 64 MiB dictionary plus the widest fast-byte window.
+; Setup is built once per release, so the extra compression time is free.
+Compression=lzma2/ultra64
 SolidCompression=yes
+LZMANumFastBytes=273
+; Keep the 32-bit ISCC compile process from holding the dictionary itself.
+LZMAUseSeparateProcess=yes
 WizardStyle=modern
 MinVersion=10.0
 ArchitecturesAllowed=x64
