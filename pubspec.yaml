@@ -71,6 +71,7 @@ dependencies:
   windows_file_picker: ^2.0.2
   image_picker: ^1.2.4
   image: ^4.12.0
+  imclipboard: ^0.3.3
   # The iOS runtime probe uses this plugin. Flutter's Android release
   # registrant also references it, so it must be on the release classpath.
   integration_test:

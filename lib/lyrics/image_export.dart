@@ -15,6 +15,7 @@ import '../l10n/app_localizations.dart';
 import '../theme/app_palette.dart';
 import '../utils/artwork.dart';
 import '../utils/cover_save.dart';
+import '../utils/image_clipboard.dart';
 import '../widgets/accessible_controls.dart';
 import '../widgets/artwork_image.dart';
 import '../widgets/interaction_feedback.dart';
@@ -135,7 +136,9 @@ class _LyricImageDialogState extends State<LyricImageDialog>
   ImageProvider? _artwork;
   bool _loading = true;
   bool _saving = false;
+  bool _copying = false;
   bool _saved = false;
+  bool _copied = false;
   bool _started = false;
   String? _error;
 
@@ -170,6 +173,7 @@ class _LyricImageDialogState extends State<LyricImageDialog>
     setState(() {
       _saving = true;
       _saved = false;
+      _copied = false;
       _error = null;
     });
     try {
@@ -189,6 +193,40 @@ class _LyricImageDialogState extends State<LyricImageDialog>
       if (mounted) setState(() => _error = '保存失败，请检查相册权限或稍后重试。'); // i18n:key
     } finally {
       if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _copy() async {
+    if (_copying || _saving || _loading) return;
+    setState(() {
+      _copying = true;
+      _saved = false;
+      _copied = false;
+      _error = null;
+    });
+    try {
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+      final boundary =
+          _imageKey.currentContext!.findRenderObject()!
+              as RenderRepaintBoundary;
+      final bytes = await captureLyricImage(boundary);
+      if (!mounted) return;
+      final result = await copyGeneratedPngToClipboard(bytes);
+      if (!mounted) return;
+      if (result == ImageClipboardWriteResult.copied) {
+        setState(() => _copied = true);
+      } else {
+        setState(() => _error = '当前平台不支持复制图片。'); // i18n:key
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _error = '复制失败，请检查剪贴板权限或稍后重试。', // i18n:key
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _copying = false);
     }
   }
 
@@ -277,7 +315,7 @@ class _LyricImageDialogState extends State<LyricImageDialog>
       alignment: Alignment.topCenter,
       child: FadeTransition(opacity: animation, child: child),
     ),
-    child: _error == null && !_saved
+    child: _error == null && !_saved && !_copied
         ? const SizedBox.shrink(key: ValueKey('lyric-image-status-empty'))
         : Builder(
             builder: (context) {
@@ -285,7 +323,7 @@ class _LyricImageDialogState extends State<LyricImageDialog>
                   ? Theme.of(context).colorScheme.primary
                   : Theme.of(context).colorScheme.error;
               return Padding(
-                key: ValueKey(_error ?? 'saved'),
+                key: ValueKey(_error ?? (_copied ? 'copied' : 'saved')),
                 padding: const EdgeInsets.only(bottom: 12),
                 child: Semantics(
                   liveRegion: true,
@@ -302,7 +340,7 @@ class _LyricImageDialogState extends State<LyricImageDialog>
                       const SizedBox(width: 8),
                       Expanded(
                         child: TrText(
-                          _error ?? '歌词图片已保存',
+                          _error ?? (_copied ? '歌词图片已复制' : '歌词图片已保存'),
                           style: context.type.caption.copyWith(color: color),
                         ),
                       ),
@@ -355,7 +393,9 @@ class _LyricImageDialogState extends State<LyricImageDialog>
           ),
           AccessibleIconButton(
             tooltip: '关闭',
-            onPressed: _saving ? null : () => Navigator.pop(context),
+            onPressed: _saving || _copying
+                ? null
+                : () => Navigator.pop(context),
             style: IconButton.styleFrom(
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(12),
@@ -372,7 +412,7 @@ class _LyricImageDialogState extends State<LyricImageDialog>
   Widget _footer() {
     final ColorScheme scheme = Theme.of(context).colorScheme;
     final back = SpringTextButton(
-      onPressed: _saving
+      onPressed: _saving || _copying
           ? null
           : feedbackAction(context, () => Navigator.pop(context)),
       style: TextButton.styleFrom(
@@ -387,7 +427,16 @@ class _LyricImageDialogState extends State<LyricImageDialog>
     final save = _SaveImageButton(
       saving: _saving,
       saved: _saved,
-      onPressed: _loading || _saving ? null : () => unawaited(_save()),
+      onPressed: _loading || _saving || _copying
+          ? null
+          : () => unawaited(_save()),
+    );
+    final copy = _CopyImageButton(
+      copying: _copying,
+      copied: _copied,
+      onPressed: _loading || _saving || _copying
+          ? null
+          : () => unawaited(_copy()),
     );
     return Padding(
       padding: const EdgeInsets.all(16),
@@ -399,7 +448,13 @@ class _LyricImageDialogState extends State<LyricImageDialog>
           if (MediaQuery.textScalerOf(context).scale(14) > 20)
             Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [save, const SizedBox(height: 8), back],
+              children: [
+                save,
+                const SizedBox(height: 8),
+                copy,
+                const SizedBox(height: 8),
+                back,
+              ],
             )
           else
             Row(
@@ -407,6 +462,8 @@ class _LyricImageDialogState extends State<LyricImageDialog>
                 back,
                 const SizedBox(width: 12),
                 Expanded(child: save),
+                const SizedBox(width: 8),
+                Expanded(child: copy),
               ],
             ),
         ],
@@ -419,7 +476,7 @@ class _LyricImageDialogState extends State<LyricImageDialog>
     final ColorScheme scheme = Theme.of(context).colorScheme;
     final Color divider = scheme.onSurface.withValues(alpha: .10);
     return PopScope(
-      canPop: !_saving,
+      canPop: !_saving && !_copying,
       child: Dialog(
         backgroundColor: scheme.surface,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
@@ -596,6 +653,97 @@ class _SaveImageButtonState extends State<_SaveImageButton>
                         : widget.saved
                         ? '再次保存'
                         : '保存图片',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CopyImageButton extends StatefulWidget {
+  const _CopyImageButton({
+    required this.copying,
+    required this.copied,
+    required this.onPressed,
+  });
+  final bool copying, copied;
+  final VoidCallback? onPressed;
+  @override
+  State<_CopyImageButton> createState() => _CopyImageButtonState();
+}
+
+class _CopyImageButtonState extends State<_CopyImageButton>
+    with BuildSafeState<_CopyImageButton> {
+  bool _pressed = false;
+
+  void _press(bool value) {
+    if (mounted && _pressed != value) setState(() => _pressed = value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme scheme = Theme.of(context).colorScheme;
+    return Listener(
+      onPointerDown: widget.onPressed == null ? null : (_) => _press(true),
+      onPointerUp: (_) => _press(false),
+      onPointerCancel: (_) => _press(false),
+      child: AnimatedScale(
+        scale: _pressed ? .97 : 1,
+        duration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : const Duration(milliseconds: 140),
+        curve: const AppleSpringCurve(),
+        child: SpringOutlinedButton(
+          onPressed: feedbackAction(context, widget.onPressed),
+          style: OutlinedButton.styleFrom(
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+            foregroundColor: scheme.primary,
+            side: BorderSide(color: scheme.primary.withValues(alpha: .65)),
+            disabledForegroundColor: scheme.onSurface.withValues(alpha: .45),
+            minimumSize: const Size(0, 48),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            enableFeedback: false,
+          ),
+          child: AnimatedSwitcher(
+            duration: MediaQuery.disableAnimationsOf(context)
+                ? Duration.zero
+                : const Duration(milliseconds: 180),
+            switchInCurve: const AppleSpringCurve(),
+            switchOutCurve: const AppleSpringCurve(),
+            child: Row(
+              key: ValueKey((widget.copying, widget.copied)),
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                widget.copying
+                    ? SizedBox.square(
+                        dimension: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: scheme.primary,
+                        ),
+                      )
+                    : Icon(
+                        widget.copied
+                            ? Icons.check_rounded
+                            : Icons.content_copy_rounded,
+                        size: 18,
+                      ),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: TrText(
+                    widget.copying
+                        ? '正在复制…'
+                        : widget.copied
+                        ? '再次复制'
+                        : '复制图片',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
