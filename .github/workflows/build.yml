@@ -76,7 +76,8 @@ jobs:
         run: |
           g++ -std=c++20 -Wall -Wextra -Werror -Inative/lazer-audio/src -Inative/lazer-audio/include \
             native/lazer-audio/src/output_alsa.cpp native/lazer-audio/tests/alsa/shared_output_test.cpp \
-            -Wl,--wrap=snd_pcm_open -lasound -o /tmp/lazer-alsa-output
+            -Wl,--wrap=snd_pcm_open,--wrap=snd_pcm_avail_update,--wrap=snd_pcm_writei,--wrap=snd_pcm_delay \
+            -lasound -o /tmp/lazer-alsa-output
           /tmp/lazer-alsa-output
           g++ -std=c++17 -Wall -Wextra -Werror tool/validation/desktop_lyrics_geometry_test.cpp -o /tmp/lazer-lyrics-geometry
           /tmp/lazer-lyrics-geometry

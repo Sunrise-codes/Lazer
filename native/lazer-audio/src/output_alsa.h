@@ -3,6 +3,7 @@
 #ifndef LAZER_AUDIO_OUTPUT_ALSA_H
 #define LAZER_AUDIO_OUTPUT_ALSA_H
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
@@ -61,6 +62,8 @@ private:
     bool hardwarePaused_ = false;
     bool pauseSupported_ = false;
     bool shift24ToLow_ = false;
+    int32_t drainPaddingFrames_ = 0;
+    std::chrono::steady_clock::time_point drainDeadline_{};
 
     /* ALSA writei is allowed to accept fewer frames than requested. The bounded staging queue
      * keeps the AudioOutput contract lossless across short writes; submittedBytes_ mirrors frames

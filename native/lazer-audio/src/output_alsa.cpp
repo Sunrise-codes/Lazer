@@ -772,6 +772,8 @@ void AlsaOutput::close() {
     hardwarePaused_ = false;
     pauseSupported_ = false;
     shift24ToLow_ = false;
+    drainPaddingFrames_ = 0;
+    drainDeadline_ = {};
     bufferFrames_ = 0;
     periodFrames_ = 0;
     frameBytes_ = 0;
@@ -840,6 +842,8 @@ int32_t AlsaOutput::start(std::string &error) {
 int32_t AlsaOutput::stop(std::string &error) {
     std::lock_guard guard(mutex_);
     if (pcm_ == nullptr || !running_) return LazerAudioOk;
+    // Pause preserves the queue (including any padding) but must not consume the drain budget.
+    drainDeadline_ = {};
     auto *pcm = static_cast<snd_pcm_t *>(pcm_);
     if (pauseSupported_) {
         /* Refresh the mirror just before freezing playback so the paused queue does not include
@@ -888,6 +892,8 @@ int32_t AlsaOutput::reset(std::string &error) {
     }
     running_ = false;
     hardwarePaused_ = false;
+    drainPaddingFrames_ = 0;
+    drainDeadline_ = {};
     stagedBytes_.clear();
     stagedOffsetFrames_ = 0;
     submittedBytes_.clear();
@@ -896,7 +902,7 @@ int32_t AlsaOutput::reset(std::string &error) {
 }
 
 OutputWaitResult AlsaOutput::waitForReady(int32_t timeoutMillis, std::string &error) {
-    std::lock_guard guard(mutex_);
+    std::unique_lock guard(mutex_);
     if (pcm_ == nullptr) {
         error = "the ALSA output is not open";
         return OutputWaitResult::Error;
@@ -910,6 +916,13 @@ OutputWaitResult AlsaOutput::waitForReady(int32_t timeoutMillis, std::string &er
     auto *pcm = static_cast<snd_pcm_t *>(pcm_);
     if (normalizeAlsaState(error) != LazerAudioOk) return OutputWaitResult::Error;
     if (flushStaged(error) != LazerAudioOk) return OutputWaitResult::Error;
+    if (drainDeadline_ != std::chrono::steady_clock::time_point{}) {
+        // POLLOUT stays asserted while a shared PCM empties. Wait for playback
+        // time to pass without holding up pause, seek or shutdown.
+        guard.unlock();
+        if (timeout > 0) poll(nullptr, 0, std::min(timeout, 5));
+        return OutputWaitResult::Timeout;
+    }
     if (pollDescriptorCount_ <= 0) {
         if (timeout > 0) poll(nullptr, 0, timeout);
         if (flushStaged(error) != LazerAudioOk) return OutputWaitResult::Error;
@@ -968,9 +981,63 @@ int32_t AlsaOutput::queuedFrames(std::string &error) {
 }
 
 OutputDrainResult AlsaOutput::drain(std::string &error) {
-    const int32_t queued = queuedFrames(error);
+    std::lock_guard guard(mutex_);
+    if (pcm_ == nullptr) {
+        error = "the ALSA output is not open";
+        return OutputDrainResult::Error;
+    }
+    const int32_t queued = currentQueuedFrames(error);
     if (queued < 0) return OutputDrainResult::Error;
-    return queued == 0 ? OutputDrainResult::Drained : OutputDrainResult::Pending;
+    if (queued == 0 && drainPaddingFrames_ == 0) {
+        drainDeadline_ = {};
+        return OutputDrainResult::Drained;
+    }
+    if (!running_ || !isAlsaSharedDevice(deviceName_)) return OutputDrainResult::Pending;
+
+    const auto now = std::chrono::steady_clock::now();
+    if (drainDeadline_ == std::chrono::steady_clock::time_point{}) {
+        const auto bufferMs = 1000LL * bufferFrames_ / session_.target.sampleRate;
+        drainDeadline_ = now + std::chrono::milliseconds(bufferMs + 2000);
+    }
+    if (queuedBufferFrames(stagedBytes_, stagedOffsetFrames_, frameBytes_) == 0) {
+        // Pulse can stop advancing with a partial mixer quantum outstanding.
+        // Its size need not match the ALSA period. At terminal EOF only, feed
+        // silence behind the source until the last real frame has played.
+        // waitForReady submits it through the normal short-write path.
+        if (queued > drainPaddingFrames_) {
+            const int32_t frames = std::min(periodFrames_, bufferFrames_ - queued);
+            if (frames > 0) {
+                stagedBytes_.assign(static_cast<size_t>(frames) * frameBytes_, 0);
+                stagedOffsetFrames_ = 0;
+                drainPaddingFrames_ += frames; // bounded by bufferFrames_
+            }
+        } else {
+            // Ring occupancy excludes downstream latency. Both must be inside
+            // the silent suffix before it is safe to discard the residual PCM.
+            snd_pcm_sframes_t delay = 0;
+            const int result = snd_pcm_delay(static_cast<snd_pcm_t *>(pcm_), &delay);
+            if (result == 0 && delay <= drainPaddingFrames_) {
+                if (log_ != nullptr) {
+                    log_->write(LazerAudioLogDebug, "ALSA shared drain reached padding: queued=" +
+                        std::to_string(queued) + " delay=" + std::to_string(delay) +
+                        " padding=" + std::to_string(drainPaddingFrames_));
+                }
+                drainDeadline_ = {};
+                return OutputDrainResult::Drained;
+            }
+            if (result == -EPIPE || result == -ESTRPIPE) {
+                if (recover(error, result) != LazerAudioOk) return OutputDrainResult::Error;
+            } else if (result < 0 && result != -EAGAIN && result != -EINTR) {
+                error = alsaErrorText("could not query ALSA playback delay", result);
+                return OutputDrainResult::Error;
+            }
+        }
+    }
+    if (now >= drainDeadline_) {
+        error = "ALSA shared output failed to drain, queued frames=" + std::to_string(queued);
+        return OutputDrainResult::Error;
+    }
+    return OutputDrainResult::Pending;
 }
 
 int32_t AlsaOutput::write(const uint8_t *bytes, int32_t frameCount, std::string &error) {
@@ -994,6 +1061,8 @@ int32_t AlsaOutput::write(const uint8_t *bytes, int32_t frameCount, std::string 
         return LazerAudioErrorDevice;
     }
 
+    drainPaddingFrames_ = 0;
+    drainDeadline_ = {};
     compactQueue(stagedBytes_, stagedOffsetFrames_);
     appendAlsaOutputFrames(stagedBytes_, bytes, static_cast<size_t>(frameCount),
         static_cast<size_t>(session_.target.channels), frameBytes_, session_.doP, shift24ToLow_);
@@ -1107,6 +1176,11 @@ int32_t AlsaOutput::recover(std::string &error, int alsaError) {
         stagedBytes_, stagedOffsetFrames_,
         submittedBytes_, submittedOffsetFrames_,
         static_cast<size_t>(frameBytes_));
+    if (result.outcome == AlsaRecoveryOutcome::XrunPrepared) {
+        // An XRUN retired all submitted frames. Count only silence still staged.
+        drainPaddingFrames_ = std::min<int32_t>(drainPaddingFrames_,
+            static_cast<int32_t>(queuedBufferFrames(stagedBytes_, stagedOffsetFrames_, frameBytes_)));
+    }
     if (log_ != nullptr) {
         const char *message = "ALSA PCM recovered from XRUN; submitted frames were discarded";
         if (result.outcome == AlsaRecoveryOutcome::SuspendResumed) {
