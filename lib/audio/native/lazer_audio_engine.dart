@@ -1550,9 +1550,10 @@ class NativeAudioEngine
             (_deviceSettings.dsdAttempts.length == 1 &&
                 _deviceSettings.dsdOutputMode !=
                     lazerAudioDsdOutputConvertToPcm);
-        if (directOutput &&
-            (status == lazerAudioErrorUnsupported ||
-                status == lazerAudioErrorDevice)) {
+        if (_isAlsaOpenFailure(status) ||
+            (directOutput &&
+                (status == lazerAudioErrorUnsupported ||
+                    status == lazerAudioErrorDevice))) {
           throw AudioOutputRefused(message);
         }
         throw StateError(message);
@@ -1594,6 +1595,12 @@ class NativeAudioEngine
     }
   }
 
+  // ALSA has already exhausted the permitted routes. Changing the DSD
+  // transport cannot open a busy PCM and would reuse a closed network reader.
+  bool _isAlsaOpenFailure(int status) =>
+      defaultTargetPlatform == TargetPlatform.linux &&
+      status == lazerAudioErrorDevice;
+
   /// Opens the source, walking the DSD policy chain if the device refuses the first.
   ///
   /// The engine accepts one explicit DSD policy per open and refuses rather than
@@ -1622,8 +1629,9 @@ class NativeAudioEngine
         }
         return status;
       }
-      if (status != lazerAudioErrorUnsupported &&
-          status != lazerAudioErrorDevice) {
+      if (_isAlsaOpenFailure(status) ||
+          (status != lazerAudioErrorUnsupported &&
+              status != lazerAudioErrorDevice)) {
         return status;
       }
     }
