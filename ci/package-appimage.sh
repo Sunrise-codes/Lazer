@@ -164,7 +164,7 @@ ARCH="$arch" OUTPUT="$repo/dist/$filename" \
     --mksquashfs-opt=-b \
     --mksquashfs-opt=1M \
     --runtime-file "$runtime" \
-    "$appdir"
+    "$appdir" "$OUTPUT"
 chmod +x "$OUTPUT"
 find "$appdir/usr/lib" -name 'libmpv.so*' -print -quit | grep -q .
 require_file "$appdir/usr/bin/lib/liblazer-audio.so"
