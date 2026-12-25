@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cmath>
+#include <functional>
 #include <mutex>
 #include <vector>
 #include "internal.h"
@@ -206,7 +207,8 @@ public:
     void reset() noexcept;
 
     /* Returns the limiter's gain reduction in dB for the block, or 0 when the limiter is off. */
-    double process(float *interleaved, size_t frameCount);
+    using AnalysisTap = std::function<void(const float *, size_t frames, size_t channels)>;
+    double process(float *interleaved, size_t frameCount, const AnalysisTap &tap = {});
     [[nodiscard]] bool eqActive() const noexcept;
     [[nodiscard]] bool crossfeedActive() const noexcept { return crossfeed_.active(); }
     [[nodiscard]] bool convolverActive() const noexcept {

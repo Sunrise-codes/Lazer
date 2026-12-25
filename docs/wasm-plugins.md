@@ -36,6 +36,7 @@
 
 | `request.op` | 参数及结果 |
 | --- | --- |
+| `webview_open` | 当前画布可发送 `{"op":"webview_open","url":"https://music.example.com/player"}`。其余参数和权限与主模块相同。 |
 | `page_push` / `page_pop` | 当前画布可发送 `{"op":"page_push","id":"detail"}` 或 `{"op":"page_pop"}`。需要 `permissions.navigation`，`reply.value` 为是否受理。 |
 | `playback` | 可选 `playing` 和毫秒位置 `seek`，用于暂停、跳转或继续。 |
 | `lyrics` | 以 `kind:"lyrics"` 返回多批行数据。每行含 `text,time,words`，逐字时间为 `[开始毫秒,时长毫秒,文字]`。 |
@@ -163,6 +164,20 @@ main.wasm         # 已编译的 wasm32 二进制，不是 WAT、Base64 或源�
 签名是 `(opPtr, opLen, argsPtr, argsLen, outPtr, outCapacity) -> written`：`op` 是 `host.*` 名字（`http`、`storage_get`、`add_setting`……），`args` 是 UTF-8 JSON 对象，宿主把回复 JSON 写进 `outPtr` 指向的缓冲区并返回字节数；`-1` 表示输出缓冲不足。调用是异步的，因此有导入的模块其导出函数会返回 Promise/Future（宿主运行时已处理，插件作者不用感知）。
 
 主模块可通过 `lazer.host_call` 调用 `page_push`（参数 `{"id":"detail"}`）和 `page_pop`（参数 `{}`），需要 `permissions.navigation:true`。自有页 ID 来自 `add_page` 或 `describe.pages`。内置页仍用 `settings` 等短名，自有页重名时使用 `self:settings`。`pages` 继续列出本插件注册的页面。自有页的查找和返回都使用宿主记录的插件身份。
+
+用 `lazer.host_call` 调用 `webview_open` 时，插件清单需包含 `"permissions": {"navigation": true, "network": ["music.example.com"]}`。以下是原生客户端的 `args` 示例。
+
+```json
+{
+  "url": "https://music.example.com/player",
+  "title": "播放器",
+  "javaScript": true,
+  "userAgent": "Player/2",
+  "cookies": {"theme": "dark", "lang": "zh-TW"}
+}
+```
+
+`value: true` 表示主窗口已接受导航。使用 `page_pop` 返回。每次打开使用独立的原生 WebView 存储。浏览器端请省略 `cookies` 和 `userAgent`。调用 `info` 查看 `features` 中的 `webview_open` 和 `webview_cookies`。详细限制见 [插件 WebView](lua-plugins.md#插件-webview)。
 
 宿主回复固定为信封：
 

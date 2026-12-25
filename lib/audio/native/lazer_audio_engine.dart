@@ -614,7 +614,7 @@ class NativeAudioEngine
   /// frame loop a fresh buffer 60 times a second.
   Pointer<Float>? _analysisBuffer;
 
-  /// Copies the newest post-DSP mono samples into [out], oldest first.
+  /// Copies the newest pre-volume mono samples into [out], oldest first.
   ///
   /// Synchronous on purpose. The engine call is a bounded copy under a short
   /// lock — the pump thread takes the same lock once per decode block, not the

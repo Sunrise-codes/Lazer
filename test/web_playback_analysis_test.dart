@@ -136,30 +136,26 @@ void main() {
     expect(observed.captures, [element]);
   });
 
-  test(
-    'the Web engine exposes PCM and applies the listening gain once',
-    () async {
-      final selection = await createAudioEngine();
-      final engine = selection.engine;
-      addTearDown(() async {
-        await engine.stop();
-        engine.dispose();
-      });
-      final samples = engine as AnalysisSampleSource;
-      await engine.setUrl(_audioUrl());
-      expect(samples.hasAnalysisSamples, isFalse);
-      await engine.setVolume(0.25);
-      await engine.play();
-      expect(await _expectTone(samples, 440), closeTo(0.1, 0.01));
+  test('the Web engine exposes the same tone at low volume and mute', () async {
+    final selection = await createAudioEngine();
+    final engine = selection.engine;
+    addTearDown(() async {
+      await engine.stop();
+      engine.dispose();
+    });
+    final samples = engine as AnalysisSampleSource;
+    await engine.setUrl(_audioUrl());
+    expect(samples.hasAnalysisSamples, isFalse);
+    await engine.setVolume(0.25);
+    await engine.play();
+    expect(await _expectTone(samples, 440), closeTo(0.4, 0.025));
 
-      await engine.setVolume(0);
-      final silent = Float32List(2048);
-      expect(samples.readAnalysisSamples(silent), silent.length);
-      expect(silent, everyElement(0));
-      await engine.pause();
-      expect(samples.hasAnalysisSamples, isFalse);
-    },
-  );
+    await engine.setVolume(0);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(await _expectTone(samples, 440), closeTo(0.4, 0.025));
+    await engine.pause();
+    expect(samples.hasAnalysisSamples, isFalse);
+  });
 
   test(
     'a denied capture leaves transport and the original output intact',

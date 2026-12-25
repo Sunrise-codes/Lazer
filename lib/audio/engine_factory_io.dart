@@ -16,6 +16,7 @@ import 'android_playback_analysis.dart';
 import 'apple/apple_analysis_player.dart';
 import 'audio_engine.dart';
 import 'automix_audio_engine.dart';
+import 'desktop_analysis_player.dart';
 import 'desktop_output_samples.dart';
 import 'native/audio_path_log.dart';
 import 'native/engine_selection.dart';
@@ -177,6 +178,8 @@ Future<AudioEngineSelection> createAudioEngine({
     enabled: autoMixEnabled,
     fallbackNotice: decision.notice,
     playerFactory: switch (host) {
+      TargetPlatform.windows ||
+      TargetPlatform.linux => DesktopAnalysisPlayer.new,
       TargetPlatform.android => AndroidAnalysisPlayer.new,
       TargetPlatform.iOS || TargetPlatform.macOS => AppleAnalysisPlayer.new,
       _ => null,

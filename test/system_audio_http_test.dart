@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio_platform_interface/just_audio_platform_interface.dart';
 import 'package:lazer_nextgen/audio/audio_engine.dart';
 import 'package:lazer_nextgen/audio/automix_audio_engine.dart';
+import 'package:lazer_nextgen/audio/desktop_analysis_player.dart';
 import 'package:lazer_nextgen/utils/media_requests.dart';
 import 'package:lazer_nextgen/utils/system_http.dart';
 
@@ -20,6 +21,10 @@ void main() {
 
   for (final (name, makeEngine) in <(String, AudioEngine Function())>[
     ('AutoMix', () => AutoMixAudioEngine()),
+    (
+      'Desktop',
+      () => AutoMixAudioEngine(playerFactory: DesktopAnalysisPlayer.new),
+    ),
     ('JustAudio', () => JustAudioEngine()),
   ]) {
     test(
@@ -58,8 +63,14 @@ void main() {
             expect(relay.scheme, 'http');
             expect(relay.host, _loopback);
             expect(relay.authority, isNot(source.authority));
-            expect(relay.path, '/videoplayback');
-            expect(relay.query, source.query);
+            if (name == 'Desktop') {
+              // The stream source uses an opaque relay ID. Only the request
+              // to the origin should carry the signed URL.
+              expect(relay.query, isEmpty);
+            } else {
+              expect(relay.path, '/videoplayback');
+              expect(relay.query, source.query);
+            }
             await _readAudio(decoder, relay);
           });
           final engine = makeEngine();

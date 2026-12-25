@@ -419,42 +419,46 @@ labelled as such instead of silently behaving like the fallback.
 `lib/audio/synthetic_wave_pcm.dart` renders a deterministic PCM16 WAV
 (harmonic series, short attack/release envelope) without Flutter, and
 `lib/audio/synthetic_wave_fixture.dart` hands that file to whichever
-`AudioEngine` is active with a plain `setUrl` + `play`. Nothing is injected into
-the visualizer: the wave the capsule reads is whatever the engine publishes
-after its own DSP.
+`AudioEngine` is active with a plain `setUrl` + `play`. The capsule reads
+the same analysis ring as `lazer_audio_read_samples`.
 
-The point of the fixture is to prove the whole chain on a machine that has the
-native engine staged:
-
-1. `dart tool/build_native_audio.dart` stages `lazer-audio` next to the app.
-2. `dart tool/native_engine_smoke.dart` synthesizes its own WAV (no bundled
-   tone needed), opens it through the engine's file reader, plays it, and reads
-   `lazer_audio_read_samples` to assert the post-DSP ring carries non-silent
-   samples for the track. `--file <path>` keeps the old behaviour of driving a
-   specific file.
-3. `AppleLikeWaves` reads the same ring through `AnalysisSampleSource`, so the
-   animation and the assertion above describe one signal, not two.
+Run `dart tool/build_native_audio.dart` to stage the engine, then
+`dart tool/native_engine_smoke.dart`. The shared-mode test plays a synthetic
+WAV at zero volume. It checks that the analysis ring contains a non-silent
+window while the output meter reports silence. Use `--file <path>` to test a
+specific track with audio near the start.
 
 ## PCM used by the playback visualizer
 
-Visible waveforms share the latest PCM window and its sample rate. The platform
-engine supplies that window from the stream already playing.
+The visualization follows the music's dynamics even when playback is muted.
+The analysis window and its sample rate are shared by visible waveforms.
+Output meters continue to measure the signal sent to the device.
 
 | Playback route | PCM source |
 | --- | --- |
-| Native PCM | The engine's post-DSP analysis ring. |
-| Windows system player | WASAPI process loopback on Windows build 20348 and later. It captures this app's shared playback mix, including both sides of a transition. |
-| Linux system player | Per-stream monitors for this app on PulseAudio or a PipeWire Pulse server. With the latter, both libmpv PulseAudio and native PipeWire outputs are supported when the server exposes the app's stream. Linux builds use the `libpulse` development package. |
+| Native PCM | The mixed signal immediately before the first volume stage, or at the end of the DSP chain when the device controls volume. |
+| Windows and Linux system players | libmpv decodes short windows at the playback position from a local file or the bytes already fetched for progressive HTTP playback. |
 | Android system player | The Media3 audio sink for the current decoder. Samples are aligned to the sink's playback clock. |
-| iOS and macOS system player | An audio-processing tap on the active AVPlayer item when it exposes a supported audio track. |
+| iOS and macOS system players | An audio-processing tap on the active AVPlayer item when it exposes a supported audio track. |
 | Web player | A Web Audio analyser on the current media element's capture stream. The element keeps its original output. |
 
-During an AutoMix transition, Android, Apple and Web follow the decoder for the
-track shown in the player and apply its playback gain. The Windows and Linux
-taps read the application's mixed output, including both audible decoders.
+During AutoMix the system players follow the track shown in the player.
+They apply the transition fade to its samples independently of listening volume.
 
-The capsules settle when playback pauses, the audio is silent, or the output
-route exposes no PCM. This includes DSD passthrough, Android hardware offload
-without decoded PCM, AVPlayer HLS, exclusive device output outside the desktop
-tap and browsers or media origins that restrict element capture.
+On Windows and Linux the system player mirrors progressive HTTP ranges in a
+temporary file, up to 256 MiB per source. It stops mirroring if pending writes
+exceed 4 MiB. The mirror is discarded on stop, source replacement or disposal.
+When a waveform is visible, a worker decodes up to four seconds of mono PCM at
+48 kHz per block without opening a second network connection or audio device.
 
+For HLS and DASH playlists, Windows and Linux system players
+can fall back to WASAPI process loopback on Windows build 20348 or later, or
+per-stream monitors on PulseAudio or a PipeWire Pulse server on Linux. These
+taps include the application's output volume and both sides of a transition.
+Linux builds require the `libpulse` development package. Local files and
+progressive streams wait for the decoder window after a seek. They never
+switch to loopback while a block is loading or when the mirror is unavailable.
+
+The capsules settle on pause, silent audio or a route with no accessible PCM.
+Examples include DSD passthrough, Android hardware offload without decoded PCM,
+AVPlayer HLS and browsers or media origins that restrict element capture.

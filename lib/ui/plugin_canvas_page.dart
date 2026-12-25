@@ -24,6 +24,7 @@ import '../plugins/plugin_extensions.dart';
 import '../plugins/plugin_manager.dart';
 import '../plugins/plugin_page_navigation.dart';
 import '../plugins/plugin_runtime.dart';
+import '../plugins/wasm_plugin_runtime.dart';
 import '../state/app_state.dart';
 import 'plugin_canvas_worker.dart'
     if (dart.library.js_interop) 'plugin_canvas_worker_web.dart';
@@ -595,6 +596,23 @@ class _PluginCanvasState extends State<PluginCanvasPage>
 
   Future<Object?> _request(Map r, int epoch, {required bool fromAction}) async {
     switch (r['op']) {
+      case 'webview_open':
+        if (!current(epoch) || ModalRoute.isCurrentOf(context) != true) {
+          return false;
+        }
+        // Reuse the main module's option validation and network grant.
+        final owner = runtime;
+        final bridge = owner is WasmPluginRuntime ? owner.hostBridge : null;
+        if (bridge == null) return false;
+        final response = await eventEpoch.wait(
+          epoch,
+          bridge.call('webview_open', utf8.encode(jsonEncode(r))),
+        );
+        final reply = jsonDecode(utf8.decode(response)) as Map;
+        if (reply['ok'] != true) {
+          throw FormatException(reply['error']['message'] as String);
+        }
+        return reply['value'] == true;
       case 'page_push':
       case 'page_pop':
         if (!current(epoch) || ModalRoute.isCurrentOf(context) != true) {

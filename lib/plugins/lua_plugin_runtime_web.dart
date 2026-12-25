@@ -887,7 +887,9 @@ class _WebPluginHost {
     }
     installLuaHostPages(
       lua,
-      navigationAllowed: manifest.navigation,
+      manifest: manifest,
+      read: _read,
+      ensureNetwork: _ensureNetwork,
       uiExtensions: uiExtensions,
     );
     await requireAsyncHostCalls(lua);
@@ -981,17 +983,14 @@ class _WebPluginHost {
       'page_edit',
       'page_navigation',
       'plugin_page_navigation',
+      'webview_open',
       'timer',
       'filesystem',
       'appearance',
     ],
   };
 
-  Future<Map<String, dynamic>> _http(Map<String, dynamic> spec) async {
-    final uri = Uri.parse(spec['url'] as String);
-    if (!manifest.permits(uri)) {
-      throw const FormatException('Network permission denied');
-    }
+  Future<void> _ensureNetwork() async {
     if (!networkGranted) {
       if (permissionRequester != null &&
           await permissionRequester!('network')) {
@@ -1000,6 +999,14 @@ class _WebPluginHost {
         throw const FormatException('Network permission required');
       }
     }
+  }
+
+  Future<Map<String, dynamic>> _http(Map<String, dynamic> spec) async {
+    final uri = Uri.parse(spec['url'] as String);
+    if (!manifest.permits(uri)) {
+      throw const FormatException('Network permission denied');
+    }
+    await _ensureNetwork();
     if (externalHttp != null) return externalHttp!(spec);
 
     // Browser fetch cannot set Cookie or read Set-Cookie. The same-origin

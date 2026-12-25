@@ -379,52 +379,60 @@ void main() {
     },
   );
 
-  testWidgets('AutoMix reads the audible decoder at its actual gain', (
-    tester,
-  ) async {
-    final players = [_PlayerWithPcm(), _PlayerWithPcm()];
-    final factory = players.iterator;
-    final engine = AutoMixAudioEngine(
-      playerFactory: () {
-        factory.moveNext();
-        return factory.current;
-      },
-    );
-    final out = Float32List(2);
-    try {
-      final id = await engine.setQueue(['a']);
-      await engine.appendToQueue(id, 'b');
-      expect(engine.hasAnalysisSamples, isFalse);
-      await engine.play();
-      expect(players.first.requests, isEmpty);
-      expect(engine.hasAnalysisSamples, isFalse);
-      expect(engine.analysisSampleRate, 0);
-      expect(players.first.requests, hasLength(1));
-      expect(players.last.requests, isEmpty);
-      players.first.publish([.75, .5, -.25], rate: 44100);
-      await tester.pump();
-      await engine.setVolume(.5);
-      expect(engine.analysisSampleRate, 44100);
-      expect(engine.readAnalysisSamples(out), 2);
-      expect(out, [.25, -.125]);
+  testWidgets(
+    'AutoMix analysis ignores listening volume and follows the fade',
+    (tester) async {
+      final players = [_PlayerWithPcm(), _PlayerWithPcm()];
+      final factory = players.iterator;
+      final engine = AutoMixAudioEngine(
+        playerFactory: () {
+          factory.moveNext();
+          return factory.current;
+        },
+      );
+      final out = Float32List(2);
+      try {
+        final id = await engine.setQueue(['a']);
+        await engine.appendToQueue(id, 'b');
+        expect(engine.hasAnalysisSamples, isFalse);
+        await engine.play();
+        expect(players.first.requests, isEmpty);
+        expect(engine.hasAnalysisSamples, isFalse);
+        expect(engine.analysisSampleRate, 0);
+        expect(players.first.requests, hasLength(1));
+        expect(players.last.requests, isEmpty);
+        players.first.publish([.75, .5, -.25], rate: 44100);
+        await tester.pump();
+        expect(engine.analysisSampleRate, 44100);
+        for (final volume in [1.0, .5, 0.0]) {
+          await engine.setVolume(volume);
+          expect(players.first.volume, volume);
+          expect(engine.readAnalysisSamples(out), 2);
+          expect(out, [.5, -.25]);
+        }
 
-      players.first.position = const Duration(seconds: 19);
-      await tester.pump(const Duration(milliseconds: 40));
-      expect(engine.mixPresented, isTrue);
-      expect(engine.hasAnalysisSamples, isFalse);
-      expect(players.last.requests, hasLength(1));
-      players.last.publish([.5, -.5]);
-      await tester.pump();
-      expect(engine.analysisSampleRate, 48000);
-      expect(engine.readAnalysisSamples(out), 2);
-      expect(out.first, .5 * players.last.volume);
-      await engine.pause();
-      expect(engine.readAnalysisSamples(out), 0);
-    } finally {
-      engine.dispose();
-      await tester.pump();
-    }
-  });
+        players.first.position = const Duration(seconds: 19);
+        await tester.pump(const Duration(milliseconds: 40));
+        expect(engine.mixPresented, isTrue);
+        expect(engine.hasAnalysisSamples, isFalse);
+        expect(players.last.requests, hasLength(1));
+        players.last.publish([.5, -.5]);
+        await tester.pump();
+        expect(engine.analysisSampleRate, 48000);
+        expect(engine.readAnalysisSamples(out), 2);
+        final muted = out.first;
+        await engine.setVolume(1);
+        expect(engine.readAnalysisSamples(out), 2);
+        expect(out.first, muted);
+        expect(out.first, closeTo(.5 * players.last.volume, 1e-6));
+        await engine.pause();
+        expect(engine.readAnalysisSamples(out), 0);
+      } finally {
+        engine.dispose();
+        await tester.pump();
+      }
+    },
+  );
 
   testWidgets('AutoMix drops a PCM response from before a seek', (
     tester,

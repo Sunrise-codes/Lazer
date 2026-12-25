@@ -220,7 +220,7 @@ Future<void> main(List<String> arguments) async {
       ...const LazerDeviceSettings().toDeviceMessage(),
       null,
     ]);
-    await worker.call(LazerWorkerOp.setVolume, <Object?>[address, 0.4]);
+    await worker.call(LazerWorkerOp.setVolume, <Object?>[address, 0.0]);
 
     // ---- open a local file through the engine's own file reader -------------
     final String? requestedFile = _argumentValue(arguments, '--file');
@@ -297,7 +297,7 @@ Future<void> main(List<String> arguments) async {
         }
       }
       _expectTrue(
-        'post-DSP analysis PCM is published',
+        'pre-volume analysis PCM is published while muted',
         readSamples != null && readSamples > 0 && analysisPeak > 1e-5,
         'count=${readSamples ?? 'unavailable'} peak=${analysisPeak.toStringAsFixed(6)}',
       );
@@ -320,6 +320,12 @@ Future<void> main(List<String> arguments) async {
         'valid=${streamInfo.ref.outputTelemetryValid}',
       );
 
+      _expectTrue(
+        'output remains silent while the visualizer receives PCM',
+        streamInfo.ref.outputTelemetryValid != 0 &&
+            streamInfo.ref.outputPeakMillidbfs <= -120000,
+        'output peak = ${streamInfo.ref.outputPeakMillidbfs} mBFS',
+      );
       _expect('seek to 2s', api.seek(engine, 2000), lazerAudioOk);
       await Future<void>.delayed(const Duration(milliseconds: 300));
       final int afterSeek = snapshotPosition();

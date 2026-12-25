@@ -279,6 +279,7 @@ class WebViewCreationParams {
     this.initialMethod = 'GET',
     this.initialHeaders = const <String, String>{},
     this.initialBody,
+    this.isolatedCookies,
   });
 
   /// Unique numeric identifier of the owning `WebViewController`.
@@ -324,6 +325,10 @@ class WebViewCreationParams {
   /// Optional request body paired with [initialUrl].
   final Uint8List? initialBody;
 
+  /// A non-null map requests a private view, even when no cookies are set.
+  /// Seed only the initial HTTPS host, before its first request.
+  final Map<String, String>? isolatedCookies;
+
   /// Encodes this snapshot into a standard codec map for native channels.
   Map<String, Object?> toMap() {
     return <String, Object?>{
@@ -340,6 +345,10 @@ class WebViewCreationParams {
       'initialMethod': initialMethod,
       'initialHeaders': initialHeaders,
       'initialBody': initialBody,
+      if (isolatedCookies != null) ...{
+        'isolatedCookies': isolatedCookies,
+        if (initialUrl != null) 'cookieHost': Uri.parse(initialUrl!).host,
+      },
     };
   }
 }

@@ -9,10 +9,12 @@ import '../player/now_playing_route.dart';
 import '../plugins/plugin_manager.dart';
 import '../plugins/plugin_page_navigation.dart';
 import '../plugins/plugin_runtime.dart';
+import '../plugins/plugin_webview.dart';
 import '../state/app_state.dart';
 import '../ui/oobe_page.dart';
 import '../ui/plugin_manager_page.dart';
 import '../ui/plugin_settings.dart';
+import '../ui/plugin_webview_page.dart';
 import '../ui/settings_page.dart';
 import '../widgets/settings_detail.dart';
 
@@ -114,6 +116,26 @@ class PluginPageRoutes extends NavigatorObserver
   }
 
   @override
+  bool openWebView(String pluginId, PluginWebViewRequest request) {
+    final nav = navigator;
+    final top = _top;
+    if (nav == null || top is! PageRoute || !top.isCurrent) return false;
+    final owner = state.pluginManager.plugins
+        .where((plugin) => plugin.manifest.id == pluginId)
+        .firstOrNull;
+    if (owner == null ||
+        !owner.enabled ||
+        owner.runtime == null ||
+        !owner.networkGranted ||
+        !owner.manifest.navigation ||
+        !owner.manifest.permits(request.url)) {
+      return false;
+    }
+    unawaited(nav.push<void>(_PluginPageRoute.webView(state, owner, request)));
+    return true;
+  }
+
+  @override
   Future<bool> pop({String? pluginId}) async {
     final nav = navigator;
     final top = _top;
@@ -124,10 +146,8 @@ class PluginPageRoutes extends NavigatorObserver
         top.popDisposition != RoutePopDisposition.pop) {
       return false;
     }
-    final address = top.settings.arguments;
-    if (address is PluginPageAddress) {
-      if (address.pluginId != pluginId ||
-          (top is _PluginPageRoute && !top.isRegistered)) {
+    if (top is _PluginPageRoute) {
+      if (top.owner.manifest.id != pluginId || !top.isRegistered) {
         return false;
       }
     } else if (!_opened.containsKey(top)) {
@@ -145,9 +165,10 @@ class _PluginPageRoute extends ApplePageRoute<void> {
   _PluginPageRoute(
     AppState state,
     this.owner,
-    this.address, {
+    PluginPageAddress address, {
     required bool canvas,
-  }) : manager = state.pluginManager,
+  }) : pageId = address.pageId,
+       manager = state.pluginManager,
        runtime = owner.runtime!,
        super(
          settings: RouteSettings(name: address.routeName, arguments: address),
@@ -183,16 +204,33 @@ class _PluginPageRoute extends ApplePageRoute<void> {
          },
        );
 
+  _PluginPageRoute.webView(
+    AppState state,
+    this.owner,
+    PluginWebViewRequest request,
+  ) : manager = state.pluginManager,
+      runtime = owner.runtime!,
+      pageId = null,
+      super(
+        // Keep the URL and cookies out of route names and diagnostics.
+        settings: RouteSettings(name: '/plugins/${owner.manifest.id}/webview'),
+        fullscreenDialog: true,
+        builder: (_) =>
+            PluginWebViewPage(manifest: owner.manifest, request: request),
+      );
+
   final PluginManager manager;
   final InstalledPlugin owner;
   final PluginRuntime runtime;
-  final PluginPageAddress address;
+  final String? pageId;
 
   bool get isRegistered =>
       owner.enabled &&
       identical(owner.runtime, runtime) &&
       manager.plugins.contains(owner) &&
-      owner.pages.any((page) => page.id == address.pageId);
+      (pageId == null
+          ? owner.networkGranted && owner.manifest.navigation
+          : owner.pages.any((page) => page.id == pageId));
 
   @override
   void install() {

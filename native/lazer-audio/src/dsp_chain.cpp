@@ -517,7 +517,7 @@ void DspChain::applyPendingConfig() {
     applyOrder(pendingOrder_);
 }
 
-double DspChain::process(float *interleaved, size_t frameCount) {
+double DspChain::process(float *interleaved, size_t frameCount, const AnalysisTap &tap) {
     if (frameCount > 0) volumeStarted_ = true;
     if (interleaved == nullptr || frameCount == 0 || !format_.isValid()) return 0.0;
     applyPendingConfig();
@@ -525,6 +525,7 @@ double DspChain::process(float *interleaved, size_t frameCount) {
     const std::vector<Stage> order = activeOrder();
 
     double reduction = 0.0;
+    bool tapped = false;
     for (const Stage stage : order) {
         switch (stage) {
             case Stage::Preamp:
@@ -561,6 +562,12 @@ double DspChain::process(float *interleaved, size_t frameCount) {
                 reduction = limiter_.process(interleaved, frameCount, channels);
                 break;
             case Stage::Volume:
+                // The stage order is configurable. Preserve all processing up to
+                // the first listening gain, even during a ramp to complete mute.
+                if (tap && !tapped) {
+                    tap(interleaved, frameCount, channels);
+                    tapped = true;
+                }
                 volume_.process(interleaved, frameCount, channels);
                 break;
             case Stage::Convolver:
@@ -569,6 +576,8 @@ double DspChain::process(float *interleaved, size_t frameCount) {
                 break;
         }
     }
+    // The device may apply volume, or the selected chain may omit it.
+    if (tap && !tapped) tap(interleaved, frameCount, channels);
     lastReductionDb_ = reduction;
     return reduction;
 }

@@ -53,9 +53,16 @@ final class _PendingAssetLoad extends _InitialLoadSpec {
 /// uninitialized exceptions or causing a flash of unstyled white background.
 class WebViewController implements WebViewPlatformCallbacks {
   /// Creates a [WebViewController].
-  WebViewController() : controllerId = ++_nextControllerId {
+  WebViewController({Map<String, String>? isolatedCookies})
+    : isolatedCookies = isolatedCookies == null
+          ? null
+          : Map.unmodifiable(isolatedCookies),
+      controllerId = ++_nextControllerId {
     WebViewPlatformBridge.active.registerController(controllerId, this);
   }
+
+  /// When present, use an isolated store seeded for the initial HTTPS host.
+  final Map<String, String>? isolatedCookies;
 
   static int _nextControllerId = 0;
 
@@ -147,6 +154,7 @@ class WebViewController implements WebViewPlatformCallbacks {
       initialMethod: initialMethod,
       initialHeaders: initialHeaders,
       initialBody: initialBody,
+      isolatedCookies: isolatedCookies,
     );
   }
 

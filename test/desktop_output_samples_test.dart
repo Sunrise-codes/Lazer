@@ -6,6 +6,9 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:just_audio_media_kit/just_audio_media_kit.dart';
+import 'package:lazer_nextgen/audio/audio_engine.dart';
+import 'package:lazer_nextgen/audio/automix_audio_engine.dart';
+import 'package:lazer_nextgen/audio/desktop_analysis_player.dart';
 import 'package:lazer_nextgen/audio/desktop_output_samples.dart';
 
 void main() {
@@ -27,7 +30,86 @@ void main() {
     expect(samples.hasAnalysisSamples, isFalse);
   });
 
-  // Point to the bundled tap and libmpv when running with a desktop output.
+  // Point LAZER_DESKTOP_PCM_MPV at the bundled libmpv to run this test.
+  final mpv = Platform.environment['LAZER_DESKTOP_PCM_MPV'];
+  test(
+    'desktop decoder keeps the tone at mute across seeks and reuses HTTP playback bytes',
+    () => HttpOverrides.runWithHttpOverrides(() async {
+      JustAudioMediaKit.ensureInitialized(libmpv: mpv);
+      final files = Directory.systemTemp.createTempSync('lazer_pcm');
+      final engine = AutoMixAudioEngine(
+        enabled: false,
+        playerFactory: DesktopAnalysisPlayer.new,
+        outputSamples: _UnexpectedLoopback(),
+      );
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() async {
+        await engine.stop();
+        engine.dispose();
+        await server.close(force: true);
+        await files.delete(recursive: true);
+      });
+      final local = File(_writeTone(files, 719, 44100));
+      final remote = File(_writeTone(files, 1379, 48000));
+      final requests = <String>[];
+      final userAgents = <String?>[];
+      server.listen((request) async {
+        final range = request.headers.value(HttpHeaders.rangeHeader);
+        requests.add(request.uri.toString());
+        userAgents.add(request.headers.value(HttpHeaders.userAgentHeader));
+        final res = request.response;
+        final offset = range == null
+            ? 0
+            : int.parse(range.substring(6).split('-').first);
+        final length = remote.lengthSync();
+        res.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+        res.headers.set(HttpHeaders.contentTypeHeader, 'audio/wav');
+        if (range != null) {
+          res.statusCode = 206;
+          res.headers.set(
+            HttpHeaders.contentRangeHeader,
+            'bytes $offset-${length - 1}/$length',
+          );
+        }
+        res.contentLength = length - offset;
+        await remote.openRead(offset).pipe(res);
+      });
+      final pcm = Float32List(2048);
+      await engine.setVolume(0);
+      for (final (url, hz) in [
+        (local.uri.toString(), 719),
+        ('http://127.0.0.1:${server.port}/track?x=1%2B2', 1379),
+      ]) {
+        await engine.setUrl(url);
+        await engine.play();
+        expect(engine.hasAnalysisSamples, isFalse);
+        expect(engine.analysisSampleRate, 0);
+        expect(engine.readAnalysisSamples(pcm), 0);
+        await _waitForTone(engine, pcm, hz, minimum: .20);
+        await engine.seek(const Duration(seconds: 4));
+        engine.readAnalysisSamples(pcm);
+        await engine.seek(const Duration(seconds: 6));
+        await _waitForTone(engine, pcm, hz, minimum: .20);
+        final count = requests.length;
+        await engine.setVolume(.04);
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        await _waitForTone(engine, pcm, hz, minimum: .20);
+        await engine.setVolume(0);
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        await _waitForTone(engine, pcm, hz, minimum: .20);
+        expect(requests.length, count);
+        await engine.seek(const Duration(milliseconds: 11100));
+        await _waitForTone(engine, pcm, hz, minimum: .20);
+        await engine.pause();
+        expect(engine.readAnalysisSamples(pcm), 0);
+      }
+      expect(requests, isNotEmpty);
+      expect(userAgents, everyElement('Lazer/2.0'));
+      expect(requests, everyElement('/track?x=1%2B2'));
+    }, _LoopbackNetwork()),
+    skip: mpv == null || !(Platform.isWindows || Platform.isLinux),
+  );
+
   final library = Platform.environment['LAZER_DESKTOP_PCM_LIBRARY'];
   test(
     'captures local libmpv playback, resets, and restarts after idle',
@@ -80,6 +162,23 @@ void main() {
   );
 }
 
+// A playback window can take several frames to arrive. Even the first frame
+// must never switch to the post-volume output on supported sources.
+class _UnexpectedLoopback extends PlaybackOutputSamples {
+  @override
+  bool get hasAnalysisSamples => fail('unexpected loopback probe');
+  @override
+  double get analysisSampleRate => fail('unexpected loopback rate');
+  @override
+  int readAnalysisSamples(Float32List out) => fail('unexpected loopback read');
+  @override
+  void reset() {}
+  @override
+  void dispose() {}
+}
+
+class _LoopbackNetwork extends HttpOverrides {}
+
 AudioPlayer _newPlayer() => AudioPlayer(
   handleInterruptions: false,
   handleAudioSessionActivation: false,
@@ -126,10 +225,11 @@ double _magnitude(Float32List pcm, int count, double rate, int hz) {
 }
 
 Future<void> _waitForTone(
-  DesktopOutputSamples source,
+  AnalysisSampleSource source,
   Float32List pcm,
   int hz, {
   int? alsoHz,
+  double minimum = .002,
 }) async {
   final clock = Stopwatch()..start();
   var count = 0;
@@ -147,7 +247,7 @@ Future<void> _waitForTone(
             : _magnitude(pcm, count, rate, alsoHz);
         highest = math.max(highest, first);
         highestSecond = math.max(highestSecond, second);
-        if (first > .002 && second > .002) return;
+        if (first > minimum && second > minimum) return;
       }
     }
     await Future<void>.delayed(const Duration(milliseconds: 20));

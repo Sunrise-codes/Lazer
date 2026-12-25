@@ -76,12 +76,14 @@ final class _WebViewEntry {
     required this.viewType,
     required this.iframe,
     required this.loadListener,
+    required this.isolated,
   });
 
   final int controllerId;
   final String viewType;
   final _JSIFrameElement iframe;
   final JSFunction loadListener;
+  final bool isolated;
   bool javaScriptEnabled = true;
   Color backgroundColor = const Color(0x00000000);
   final Set<String> channelNames = <String>{};
@@ -167,8 +169,20 @@ final class WebWebViewBridge extends WebViewPlatformBridge {
     );
   }
 
-  static void _applySandbox(_JSIFrameElement iframe, bool jsEnabled) {
-    if (jsEnabled) {
+  static void _applySandbox(
+    _JSIFrameElement iframe,
+    bool jsEnabled,
+    bool isolated,
+  ) {
+    if (isolated) {
+      // Plugin pages cannot navigate the top window or access its origin.
+      iframe.setAttribute(
+        'sandbox',
+        jsEnabled ? 'allow-scripts allow-forms' : 'allow-forms',
+      );
+      iframe.setAttribute('credentialless', '');
+      iframe.setAttribute('referrerpolicy', 'no-referrer');
+    } else if (jsEnabled) {
       iframe.removeAttribute('sandbox');
     } else {
       iframe.setAttribute(
@@ -195,7 +209,11 @@ final class WebWebViewBridge extends WebViewPlatformBridge {
       ..height = '100%'
       ..backgroundColor = _colorToCssRgba(params.backgroundColor);
 
-    _applySandbox(iframe, params.javaScriptEnabled);
+    _applySandbox(
+      iframe,
+      params.javaScriptEnabled,
+      params.isolatedCookies != null,
+    );
 
     late final _WebViewEntry entry;
     final onLoad = ((JSObject _) {
@@ -214,6 +232,7 @@ final class WebWebViewBridge extends WebViewPlatformBridge {
             viewType: viewType,
             iframe: iframe,
             loadListener: onLoad,
+            isolated: params.isolatedCookies != null,
           )
           ..javaScriptEnabled = params.javaScriptEnabled
           ..backgroundColor = params.backgroundColor
@@ -364,7 +383,7 @@ final class WebWebViewBridge extends WebViewPlatformBridge {
       return;
     }
     entry.javaScriptEnabled = enabled;
-    _applySandbox(entry.iframe, enabled);
+    _applySandbox(entry.iframe, enabled, entry.isolated);
     if (entry.lastHtml != null) {
       entry.iframe.srcdoc = _decorateHtml(
         controllerId: controllerId,

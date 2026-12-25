@@ -1680,7 +1680,7 @@ void Engine::snapshot(LazerAudioSnapshot &out) {
 }
 
 /* Copies the newest analysis samples, oldest first, so a visualizer can run an FFT over the block
- * the listener is actually hearing. The rate is the output session's clock (the block arrives at the
+ * before listening volume is applied. The rate is the output session's clock (the block arrives at the
  * device clock), and `0` covers both "no source is open" and "the float chain is bypassed" for
  * bit-perfect, DoP or native DSD — silence is a full window of zeros, a different answer. */
 int32_t Engine::readSamples(float *out, int32_t capacity) {
@@ -2638,29 +2638,23 @@ int32_t Engine::accept(const uint8_t *bytes, int32_t frameCount) {
         }
     }
 
-    const double limiterReductionDb = dsp_.process(samples, static_cast<size_t>(frames));
-    {
-        /* Publish the block the chain just produced for the visualizer. The channel count is read
-         * from the target format on purpose: the AutoMix block above has its own narrower scope,
-         * and the mono downmix has to average every channel of the block that is about to reach
-         * the ring. */
-        std::lock_guard analysisGuard(analysisMutex_);
-        const size_t analysisChannels =
-            static_cast<size_t>(std::max(outputSession_.target.channels, 1));
-        for (int32_t frame = 0; frame < frames; ++frame) {
-            double mono = 0.0;
-            for (size_t channel = 0; channel < analysisChannels; ++channel) {
-                mono += samples[static_cast<size_t>(frame) * analysisChannels + channel];
+    const double limiterReductionDb = dsp_.process(samples, static_cast<size_t>(frames),
+        [this](const float *block, size_t count, size_t analysisChannels) {
+            std::lock_guard analysisGuard(analysisMutex_);
+            for (size_t frame = 0; frame < count; ++frame) {
+                double mono = 0.0;
+                for (size_t channel = 0; channel < analysisChannels; ++channel) {
+                    mono += block[frame * analysisChannels + channel];
+                }
+                analysisSamples_[analysisWriteIndex_] =
+                    static_cast<float>(mono / static_cast<double>(analysisChannels));
+                analysisWriteIndex_ =
+                    (analysisWriteIndex_ + 1) % kAnalysisSampleCapacity;
+                analysisSampleCount_ = std::min(
+                    analysisSampleCount_ + 1,
+                    kAnalysisSampleCapacity);
             }
-            analysisSamples_[analysisWriteIndex_] =
-                static_cast<float>(mono / static_cast<double>(analysisChannels));
-            analysisWriteIndex_ =
-                (analysisWriteIndex_ + 1) % kAnalysisSampleCapacity;
-            analysisSampleCount_ = std::min(
-                analysisSampleCount_ + 1,
-                kAnalysisSampleCapacity);
-        }
-    }
+        });
     const size_t sampleCount = static_cast<size_t>(frames) *
         static_cast<size_t>(std::max(outputSession_.target.channels, 1));
     const int32_t peakMilliDbfs = samplePeakMilliDbfs(samples, sampleCount);

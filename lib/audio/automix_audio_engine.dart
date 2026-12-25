@@ -346,49 +346,61 @@ class AutoMixAudioEngine
         : null;
   }
 
+  // Choose by source type, never by whether a decoder window is ready yet.
+  // Otherwise the first frame after a seek or a slow read uses listening gain.
+  PlaybackOutputSamples? _loopbackFor(AudioPlayer player) {
+    if (_outputSamples == null || player is! PlaybackPcmReader) {
+      return _outputSamples;
+    }
+    final source = player.audioSource;
+    return source is HlsAudioSource || source is DashAudioSource
+        ? _outputSamples
+        : null;
+  }
+
   @override
   bool get hasAnalysisSamples {
     final player = _playingDecoder;
     if (player == null) return false;
-    if (_outputSamples case final output?) return output.hasAnalysisSamples;
     if (player is AnalysisSampleSource) {
       return (player as AnalysisSampleSource).hasAnalysisSamples;
     }
-    return _latestDecoderPcm(player) != null;
+    return _loopbackFor(player)?.hasAnalysisSamples ??
+        (_latestDecoderPcm(player) != null);
   }
 
   @override
   double get analysisSampleRate {
     final player = _playingDecoder;
     if (player == null) return 0;
-    if (_outputSamples case final output?) return output.analysisSampleRate;
     if (player is AnalysisSampleSource) {
       return (player as AnalysisSampleSource).analysisSampleRate;
     }
-    return _latestDecoderPcm(player)?.sampleRate ?? 0;
+    return _loopbackFor(player)?.analysisSampleRate ??
+        _latestDecoderPcm(player)?.sampleRate ??
+        0;
   }
 
   @override
   int readAnalysisSamples(Float32List out) {
     final player = _playingDecoder;
     if (player == null) return 0;
-    if (_outputSamples case final output?) {
-      return output.readAnalysisSamples(out);
-    }
-
     final int count;
     if (player is AnalysisSampleSource) {
       count = (player as AnalysisSampleSource).readAnalysisSamples(out);
     } else {
+      final loopback = _loopbackFor(player);
+      if (loopback != null) return loopback.readAnalysisSamples(out);
       final window = _latestDecoderPcm(player);
       if (window == null) return 0;
       count = math.min(out.length, window.samples.length);
       out.setRange(0, count, window.samples, window.samples.length - count);
     }
-    if (count > 0) {
-      // A decoder tap sits before its output volume. Desktop output is already
-      // mixed and scaled, so it returns above without applying another gain.
-      final gain = player.volume;
+    if (count > 0 && _transitioning && _incoming != null) {
+      // Follow the musical fade without applying the listener's volume, even
+      // at mute where the decoder's combined output gain would be zero.
+      final (outgoing, incoming) = _gains;
+      final gain = identical(player, _incoming) ? incoming : outgoing;
       for (var i = 0; i < count; i++) {
         out[i] *= gain;
       }

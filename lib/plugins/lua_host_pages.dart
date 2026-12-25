@@ -1,16 +1,20 @@
 import 'package:lua_dardo_plus/lua.dart';
 
+import 'plugin_manifest.dart';
 import 'plugin_page_navigation.dart';
+import 'plugin_webview.dart';
 
 /// Adds public navigation to the existing host table in each Lua VM.
 void installLuaHostPages(
   LuaState lua, {
-  required bool navigationAllowed,
+  required PluginManifest manifest,
+  required Object? Function(LuaState, int) read,
+  required Future<void> Function() ensureNetwork,
   required Future<Object?> Function(String kind, Map<String, dynamic> spec)?
   uiExtensions,
 }) {
   Future<int> navigate(LuaState state, {required bool push}) async {
-    if (!navigationAllowed) {
+    if (!manifest.navigation) {
       throw const FormatException('Navigation permission required');
     }
     if (push && state.type(1) != LuaType.luaString) {
@@ -28,6 +32,17 @@ void installLuaHostPages(
   try {
     lua.getGlobal('host');
     final host = lua.absIndex(-1);
+    lua.pushDartFunctionAsync((state) async {
+      final request = PluginWebViewRequest.parse(manifest, read(state, 1));
+      await ensureNetwork();
+      final accepted = await uiExtensions?.call('pageNavigation', {
+        'operation': 'webview_open',
+        'page': request,
+      });
+      state.pushBoolean(accepted == true);
+      return 1;
+    });
+    lua.setField(host, 'webview_open');
     lua.newTable();
     final pages = lua.absIndex(-1);
     for (final page in PluginBuiltinPage.values) {

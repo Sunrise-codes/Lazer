@@ -303,7 +303,7 @@ class LazerAudioApi {
         int Function(Pointer<Void>, Pointer<LazerAudioStreamInfo>)
       >('lazer_audio_stream_info');
 
-  /// Additive ABI 31 export: the newest post-DSP mono window per visualizer frame.
+  /// Additive ABI 31 export: the newest pre-volume mono window per visualizer frame.
   ///
   /// Optional on purpose. An imported image built before this extension still
   /// plays, and the visualizer then falls back to its synthetic shape instead of

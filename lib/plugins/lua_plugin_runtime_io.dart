@@ -1497,7 +1497,9 @@ $luaDevModules
     }
     installLuaHostPages(
       lua,
-      navigationAllowed: manifest.navigation,
+      manifest: manifest,
+      read: _read,
+      ensureNetwork: _ensureNetwork,
       uiExtensions: uiExtensions,
     );
     await requireAsyncHostCalls(lua);
@@ -1592,6 +1594,8 @@ $luaDevModules
       'page_edit',
       'page_navigation',
       'plugin_page_navigation',
+      'webview_open',
+      'webview_cookies',
       'timer',
       'filesystem',
       'appearance',
@@ -1849,11 +1853,7 @@ $luaDevModules
   String _fileRelative(String path) =>
       p.relative(path, from: p.join(dataPath, 'files')).replaceAll('\\', '/');
 
-  Future<Map<String, dynamic>> _http(Map<String, dynamic> spec) async {
-    final uri = Uri.parse(spec['url'] as String);
-    if (!manifest.permits(uri)) {
-      throw const FormatException('Network permission denied');
-    }
+  Future<void> _ensureNetwork() async {
     if (!networkGranted) {
       if (permissionRequester != null &&
           await permissionRequester!('network')) {
@@ -1862,6 +1862,14 @@ $luaDevModules
         throw const FormatException('Network permission required');
       }
     }
+  }
+
+  Future<Map<String, dynamic>> _http(Map<String, dynamic> spec) async {
+    final uri = Uri.parse(spec['url'] as String);
+    if (!manifest.permits(uri)) {
+      throw const FormatException('Network permission denied');
+    }
+    await _ensureNetwork();
     if (externalHttp != null) return externalHttp!(spec);
     final method = (spec['method'] as String? ?? 'GET').toUpperCase();
     if (!{'GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD'}.contains(method)) {

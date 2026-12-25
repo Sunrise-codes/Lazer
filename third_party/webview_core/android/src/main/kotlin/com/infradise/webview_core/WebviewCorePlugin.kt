@@ -17,6 +17,10 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.ProfileStore
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import java.util.UUID
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -65,8 +69,23 @@ class WebviewCorePlugin : FlutterPlugin, MethodCallHandler {
         val map = rawArgs as? Map<*, *> ?: emptyMap<Any?, Any?>()
         val controllerId = (map["controllerId"] as? Number)?.toInt() ?: 0
         instances.remove(controllerId)?.destroy()
+        val profile = if (map.containsKey("isolatedCookies")) {
+            "lazer-plugin-" + UUID.randomUUID()
+        } else null
         val webView = try {
-            WebView(context)
+            if (profile != null && !WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+                throw UnsupportedOperationException("Isolated WebView profiles unavailable")
+            }
+            WebView(context).also { view ->
+                if (profile != null) {
+                    try {
+                        WebViewCompat.setProfile(view, profile)
+                    } catch (error: RuntimeException) {
+                        view.destroy()
+                        throw error
+                    }
+                }
+            }
         } catch (error: RuntimeException) {
             // A device can have its WebView provider disabled. Give the page
             // a mountable placeholder while its owner handles the load error.
@@ -81,6 +100,7 @@ class WebviewCorePlugin : FlutterPlugin, MethodCallHandler {
         }
         val instance = AndroidWebViewInstance(
             webView = webView,
+            profile = profile,
             controllerId = controllerId,
             creationArgs = map,
             plugin = this
@@ -226,6 +246,7 @@ private class WebViewFactory(
 @SuppressLint("SetJavaScriptEnabled")
 internal class AndroidWebViewInstance(
     private val webView: WebView,
+    private val profile: String?,
     private val controllerId: Int,
     creationArgs: Map<*, *>,
     private val plugin: WebviewCorePlugin
@@ -241,7 +262,8 @@ internal class AndroidWebViewInstance(
         val settings = webView.settings
         defaultUserAgent = settings.userAgentString ?: ""
         settings.domStorageEnabled = true
-        settings.allowFileAccess = true
+        settings.allowFileAccess = profile == null
+        if (profile != null) settings.allowContentAccess = false
         settings.displayZoomControls = false
 
         val jsEnabled = creationArgs["javaScriptEnabled"] as? Boolean ?: true
@@ -398,7 +420,28 @@ internal class AndroidWebViewInstance(
             val method = (creationArgs["initialMethod"] as? String ?: "GET").uppercase()
             val headers = extractHeaders(creationArgs["initialHeaders"])
             val body = creationArgs["initialBody"] as? ByteArray
-            loadRequestInternal(initialUrl, method, headers, body)
+            val cookies = creationArgs["isolatedCookies"] as? Map<*, *>
+            if (profile == null || cookies.isNullOrEmpty()) {
+                loadRequestInternal(initialUrl, method, headers, body)
+            } else {
+                // Never seed the default profile, even on an older WebView provider.
+                val manager = WebViewCompat.getProfile(webView).cookieManager
+                var remaining = cookies.size
+                var failed = false
+                for ((name, value) in cookies) {
+                    manager.setCookie(initialUrl, "$name=$value; Path=/; Secure; SameSite=Lax") { ok ->
+                        if (destroyed) return@setCookie
+                        failed = failed || !ok
+                        if (--remaining == 0) {
+                            if (failed) {
+                                plugin.reportUnavailable(controllerId, "WebView cookie setup failed")
+                            } else {
+                                loadRequestInternal(initialUrl, method, headers, body)
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         mainHandler.post {
@@ -425,7 +468,20 @@ internal class AndroidWebViewInstance(
         (webView.parent as? ViewGroup)?.removeView(webView)
         webView.stopLoading()
         webView.webChromeClient = null
+        if (profile != null) {
+            val isolated = WebViewCompat.getProfile(webView)
+            isolated.cookieManager.removeAllCookies(null)
+            isolated.webStorage.deleteAllData()
+        }
         webView.destroy()
+        if (profile != null) {
+            // Some providers keep the profile loaded until the process exits.
+            try {
+                ProfileStore.getInstance().deleteProfile(profile)
+            } catch (_: IllegalStateException) {
+                // The random profile name is never reused.
+            }
+        }
     }
 
     private fun addJsChannelInternal(name: String) {

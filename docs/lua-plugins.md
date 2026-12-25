@@ -177,6 +177,7 @@ end
 | `host.add_page(spec)` | 向设置页注册一个由 Flutter 宿主渲染的插件页面；返回 `true` |
 | `host.page(id)` / `host.pages()` | 读取本插件已注册页面的当前描述或概要列表 |
 | `host.pages.list()` | 列出公共内置页的字符串 ID |
+| `host.webview_open(spec)` | 打开声明域名下的 HTTPS 网页，支持标题、JavaScript、User-Agent 和 Cookie。见[插件 WebView](#插件-webview) |
 | `host.pages.page_push(id)` / `host.pages.page_pop()` | 在主窗口打开本插件页面或内置页，或返回上一页。插件需声明 `permissions.navigation` |
 | `host.update_page(spec)` / `host.set_page_elements(spec)` | 改写页面标题与布局，或整体替换控件列表；返回编辑后的页面 |
 | `host.add_page_element(spec)` / `host.update_page_element(spec)` | 新建控件（可用 `at`、`before`、`after` 定位）或局部改写控件属性 |
@@ -424,6 +425,31 @@ host.pages.page_pop()
 `page_push` 在主窗口受理请求后返回 `true`，插件可继续执行。栈顶已是目标页时再次打开会沿用该页。内置页使用原有短名，其余 ID 在调用者注册的页面中查找。页面尚未注册、主窗口尚未就绪或模态弹窗位于栈顶时返回 `false`。`host.pages()` 列出当前插件注册的自定义页面。
 
 `page_pop` 每次退出一层，可关闭本插件的页面，也可关闭由导航接口打开的公共页。根页、其他插件的页面或模态弹窗位于栈顶时返回 `false`。设置和正在播放入口打开的插件页同样支持返回。停用或卸载插件时，宿主从栈中移除该插件的自有页面。
+
+### 插件 WebView
+
+在清单中声明 `"permissions": {"navigation": true, "network": ["music.example.com"]}`。
+`host.info().features` 包含 `webview_open` 时可打开网页，包含 `webview_cookies` 时还可传入 Cookie 和自定义 User-Agent。
+
+```lua
+local spec = {url = "https://music.example.com/player", title = "播放器", javaScript = true}
+for _, feature in ipairs(host.info().features) do
+  if feature == "webview_cookies" then
+    spec.cookies = {theme = "dark", lang = "zh-TW"}
+    spec.userAgent = "Player/2"
+  end
+end
+local ok, opened = pcall(host.webview_open, spec)
+if ok and opened then
+  -- 主窗口已受理。需要返回时调用 host.pages.page_pop()。
+end
+```
+
+- `url` 必填，只接受清单允许的 HTTPS 地址。首次访问按插件现有流程申请网络权限。参数无效或权限被拒绝会抛出错误，主窗口无法接收导航时返回 `false`。返回 `true` 只表示已打开路由，加载失败可在页面内重试。
+- `title` 默认使用插件名称，最长 128 个字符。`javaScript` 默认为 `true`。`userAgent` 最长 512 个字符。
+- `cookies` 为字符串键值表，最多 32 项，单项名称与值共计最多 4000 字节，合计上限 8192 字节（每项计入 3 字节分隔符）。名称使用 HTTP token，值使用合法的 ASCII Cookie 字符。请先对空格、分号和非 ASCII 字符做 URL 编码。
+- 原生客户端为每次打开创建独立存储，并在首次请求前为初始主机写入 Secure Cookie，路径为 `/`。导航回调只放行同源地址。插件无法读取浏览器的 Cookie。停用、卸载或撤销网络权限会关闭页面。Android 需要支持多配置文件的系统 WebView，Windows 需要支持独立隐私配置文件的 WebView2。
+- 浏览器端使用带沙箱的 iframe。仅检查初始 URL，框内跳转和第三方嵌入限制由浏览器处理。传入非空 `cookies` 或 `userAgent` 会报错。
 
 ### 多页面前端与启动首页
 

@@ -29,6 +29,10 @@ if (!isBuiltInKotlin && !pluginManager.hasPlugin("org.jetbrains.kotlin.android")
     pluginManager.apply("org.jetbrains.kotlin.android")
 }
 
+dependencies {
+    implementation "androidx.webkit:webkit:1.12.1"
+}
+
 group = "com.infradise.webview_core"
 version = "1.1.0"
 

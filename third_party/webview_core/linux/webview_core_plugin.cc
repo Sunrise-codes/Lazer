@@ -579,7 +579,17 @@ struct PendingJsCallData {
   bool is_scroll_pos = false;
 };
 
+struct InitialCookieLoad {
+  LinuxWebViewInstance* owner;
+  FlValue* args;
+  size_t remaining;
+  bool failed = false;
+
+  ~InitialCookieLoad() { fl_value_unref(args); }
+};
+
 struct LinuxWebViewInstance {
+  std::shared_ptr<InitialCookieLoad> cookie_load;
   PluginState* state = nullptr;
   int64_t controller_id = 0;
   GtkWidget* clip_container = nullptr;
@@ -623,6 +633,7 @@ struct LinuxWebViewInstance {
       return;
     }
     destroyed = true;
+    cookie_load.reset();
     DismissTransientWebViewPopupsAndGrabs(clip_container, webview);
     RestoreFlViewFocusIfNeeded(state, clip_container != nullptr ? clip_container
                                                                 : webview);
@@ -1697,6 +1708,66 @@ void EvaluateScriptAsync(LinuxWebViewInstance* inst,
 #endif
 }
 
+void LoadInitialRequest(LinuxWebViewInstance* inst, FlValue* args) {
+  LoadRequestOnWebView(inst, GetStringArg(args, "initialUrl"),
+                       GetStringArg(args, "initialMethod"),
+                       LookupMapValue(args, "initialHeaders"),
+                       LookupMapValue(args, "initialBody"));
+}
+
+void OnInitialCookieAdded(GObject* source, GAsyncResult* result, gpointer data) {
+  // The view owns the pending load. Closing it invalidates every callback.
+  std::unique_ptr<std::weak_ptr<InitialCookieLoad>> weak(
+      static_cast<std::weak_ptr<InitialCookieLoad>*>(data));
+  const bool ok = webkit_cookie_manager_add_cookie_finish(
+      WEBKIT_COOKIE_MANAGER(source), result, nullptr);
+  const auto load = weak->lock();
+  if (!load || !load->owner->webview) return;
+  if (!ok) load->failed = true;
+  if (--load->remaining != 0) return;
+  auto* inst = load->owner;
+  inst->cookie_load.reset();
+  if (load->failed) {
+    g_autoptr(GError) error = g_error_new_literal(
+        G_IO_ERROR, G_IO_ERROR_FAILED, "WebView cookie setup failed");
+    OnLoadFailed(nullptr, WEBKIT_LOAD_STARTED, nullptr, error, inst);
+    return;
+  }
+  LoadInitialRequest(inst, load->args);
+}
+
+void SeedInitialCookies(LinuxWebViewInstance* inst, FlValue* args,
+                        FlValue* cookies) {
+  auto* store = webkit_web_view_get_website_data_manager(
+      WEBKIT_WEB_VIEW(inst->webview));
+  auto* manager = webkit_website_data_manager_get_cookie_manager(store);
+  const auto host = GetStringArg(args, "cookieHost");
+  const size_t count = fl_value_get_length(cookies);
+  auto load = std::make_shared<InitialCookieLoad>();
+  load->owner = inst;
+  load->args = fl_value_ref(args);
+  load->remaining = count;
+  inst->cookie_load = load;
+  for (size_t i = 0; i < count; ++i) {
+    SoupCookie* cookie = soup_cookie_new(
+        fl_value_get_string(fl_value_get_map_key(cookies, i)),
+        fl_value_get_string(fl_value_get_map_value(cookies, i)),
+        host.c_str(), "/", -1);
+    if (!cookie) {
+      inst->cookie_load.reset();
+      g_autoptr(GError) error = g_error_new_literal(
+          G_IO_ERROR, G_IO_ERROR_FAILED, "Invalid WebView cookie");
+      OnLoadFailed(nullptr, WEBKIT_LOAD_STARTED, nullptr, error, inst);
+      return;
+    }
+    soup_cookie_set_secure(cookie, TRUE);
+    webkit_cookie_manager_add_cookie(manager, cookie, nullptr,
+                                     OnInitialCookieAdded,
+                                     new std::weak_ptr<InitialCookieLoad>(load));
+    soup_cookie_free(cookie);
+  }
+}
+
 LinuxWebViewInstance* CreateInstance(PluginState* state,
                                      int64_t controller_id,
                                      FlValue* args) {
@@ -1706,7 +1777,11 @@ LinuxWebViewInstance* CreateInstance(PluginState* state,
   inst->state = state;
   inst->controller_id = controller_id;
   inst->ucm = webkit_user_content_manager_new();
-  inst->webview = webkit_web_view_new_with_user_content_manager(inst->ucm);
+  FlValue* cookies = LookupMapValue(args, "isolatedCookies");
+  inst->webview = cookies
+      ? GTK_WIDGET(g_object_new(WEBKIT_TYPE_WEB_VIEW, "user-content-manager",
+                                inst->ucm, "is-ephemeral", TRUE, nullptr))
+      : webkit_web_view_new_with_user_content_manager(inst->ucm);
   inst->clip_container = CreateWebviewClipBox(inst->webview);
   gtk_widget_show(inst->webview);
 
@@ -1792,11 +1867,11 @@ LinuxWebViewInstance* CreateInstance(PluginState* state,
         GetStringArg(args, "initialBaseUrl", &has_base);
     LoadHtmlOnWebView(inst.get(), initial_html, has_base, base_url);
   } else if (has_url && !initial_url.empty()) {
-    const std::string method = GetStringArg(args, "initialMethod");
-    LoadRequestOnWebView(inst.get(), initial_url,
-                         method.empty() ? "GET" : method,
-                         LookupMapValue(args, "initialHeaders"),
-                         LookupMapValue(args, "initialBody"));
+    if (cookies && fl_value_get_length(cookies) > 0) {
+      SeedInitialCookies(inst.get(), args, cookies);
+    } else {
+      LoadInitialRequest(inst.get(), args);
+    }
   }
 
   LinuxWebViewInstance* ptr = inst.get();

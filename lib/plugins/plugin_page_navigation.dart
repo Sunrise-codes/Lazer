@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'plugin_manifest.dart';
+import 'plugin_webview.dart';
 
 /// Built-in routes Lua can request in the main application window.
 enum PluginBuiltinPage {
@@ -43,6 +44,8 @@ abstract interface class PluginPageNavigation {
 
   FutureOr<bool> pushOwned(PluginPageAddress address);
 
+  FutureOr<bool> openWebView(String pluginId, PluginWebViewRequest request);
+
   FutureOr<bool> pop({String? pluginId});
 }
 
@@ -67,6 +70,11 @@ Future<bool> dispatchPluginPageNavigation(
             PluginPageAddress(caller.id, pageId),
           ) ??
           false;
+    case 'webview_open':
+      if (id is! PluginWebViewRequest || !caller.permits(id.url)) {
+        throw const FormatException('Invalid WebView request');
+      }
+      return await navigation?.openWebView(caller.id, id) ?? false;
     case 'page_pop':
       return await navigation?.pop(pluginId: caller.id) ?? false;
     default:

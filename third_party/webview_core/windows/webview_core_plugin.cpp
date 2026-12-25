@@ -956,12 +956,18 @@ class WindowsWebViewInstance
   WindowsWebViewInstance(int64_t controller_id,
                          WebviewCorePlugin* plugin,
                          flutter::TextureRegistrar* texture_registrar,
-                         CompositionGraphicsRuntime* gfx)
+                         CompositionGraphicsRuntime* gfx,
+                         bool isolated)
       : controller_id_(controller_id),
         plugin_(plugin),
         texture_registrar_(texture_registrar),
-        gfx_(gfx) {
+        gfx_(gfx),
+        isolated_(isolated) {
   }
+
+  bool isolated() const { return isolated_; }
+  void ReportSetupError();
+  bool SeedCookies(const flutter::EncodableMap& args);
 
   ~WindowsWebViewInstance() { Dispose(); }
 
@@ -1116,6 +1122,7 @@ class WindowsWebViewInstance
   bool visible_ = true;
   bool js_enabled_ = true;
   bool zoom_enabled_ = true;
+  const bool isolated_;
   bool has_navigation_decision_ = false;
   std::string approved_navigation_uri_;
   uint32_t bg_color_argb_ = 0;
@@ -1273,7 +1280,7 @@ class WebviewCorePlugin : public flutter::Plugin {
     const std::string& method = call.method_name();
     if (method == "clearCookies" || method == "setCookie") {
       for (auto& kv : instances_) {
-        if (kv.second) {
+        if (kv.second && !kv.second->isolated()) {
           kv.second->HandleCall(method, *args, std::move(result));
           return;
         }
@@ -1309,10 +1316,11 @@ class WebviewCorePlugin : public flutter::Plugin {
       }
 
       auto inst = std::make_shared<WindowsWebViewInstance>(
-          controller_id, this, registrar_->texture_registrar(), &gfx_);
+          controller_id, this, registrar_->texture_registrar(), &gfx_,
+          LookupMap(*args, "isolatedCookies") != nullptr);
       const int64_t tex_id = inst->RegisterFlutterTexture();
       instances_[controller_id] = inst;
-      if (!pending_cookies_.empty()) {
+      if (!inst->isolated() && !pending_cookies_.empty()) {
         std::vector<flutter::EncodableMap> cookies;
         cookies.swap(pending_cookies_);
         for (const auto& cookie : cookies) {
@@ -1336,7 +1344,7 @@ class WebviewCorePlugin : public flutter::Plugin {
           if (env3 != nullptr) {
             locked->Initialize(hwnd, env3, copied_args);
           } else {
-            locked->CancelPendingOps();
+            locked->ReportSetupError();
           }
         }
       });
@@ -1671,6 +1679,44 @@ void WindowsWebViewInstance::CancelPendingOps() {
   }
 }
 
+void WindowsWebViewInstance::ReportSetupError() {
+  CancelPendingOps();
+  if (!isolated_ || disposed_ || !plugin_) return;
+  flutter::EncodableMap error;
+  error[flutter::EncodableValue("controllerId")] = flutter::EncodableValue(controller_id_);
+  error[flutter::EncodableValue("errorCode")] = flutter::EncodableValue(-1);
+  error[flutter::EncodableValue("description")] =
+      flutter::EncodableValue(std::string("Private WebView unavailable"));
+  error[flutter::EncodableValue("isForMainFrame")] = flutter::EncodableValue(true);
+  plugin_->SendEvent("onWebResourceError", std::move(error));
+}
+
+bool WindowsWebViewInstance::SeedCookies(const flutter::EncodableMap& args) {
+  const auto* raw = LookupMap(args, "isolatedCookies");
+  const auto* cookies = raw ? std::get_if<flutter::EncodableMap>(raw) : nullptr;
+  if (!cookies) return false;
+  if (cookies->empty()) return true;
+  const auto host = Utf8ToWide(GetStringArg(args, "cookieHost"));
+  ComPtr<ICoreWebView2_2> view;
+  ComPtr<ICoreWebView2CookieManager> manager;
+  if (host.empty() || FAILED(webview_.As(&view)) ||
+      FAILED(view->get_CookieManager(&manager))) return false;
+  for (const auto& pair : *cookies) {
+    const auto* name = std::get_if<std::string>(&pair.first);
+    const auto* value = std::get_if<std::string>(&pair.second);
+    ComPtr<ICoreWebView2Cookie> cookie;
+    if (!name || !value ||
+        FAILED(manager->CreateCookie(Utf8ToWide(*name).c_str(),
+                                     Utf8ToWide(*value).c_str(), host.c_str(),
+                                     L"/", &cookie)) ||
+        FAILED(cookie->put_IsSecure(TRUE)) ||
+        FAILED(manager->AddOrUpdateCookie(cookie.Get()))) {
+      return false;
+    }
+  }
+  return true;
+}
+
 void WindowsWebViewInstance::Initialize(
     HWND parent_hwnd,
     ICoreWebView2Environment3* env3,
@@ -1716,15 +1762,14 @@ void WindowsWebViewInstance::Initialize(
   }
 
   if (!SetupCapturePipeline()) {
-    CancelPendingOps();
+    ReportSetupError();
     return;
   }
 
   const HWND composition_parent =
       host_hwnd_ != nullptr ? host_hwnd_ : parent_hwnd_;
   std::weak_ptr<WindowsWebViewInstance> weak_self = shared_from_this();
-  env3_->CreateCoreWebView2CompositionController(
-      composition_parent,
+  auto completed =
       Callback<ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler>(
           [weak_self, creation_args](
               HRESULT result,
@@ -1734,18 +1779,18 @@ void WindowsWebViewInstance::Initialize(
               return S_OK;
             }
             if (self->disposed_ || FAILED(result) || comp == nullptr) {
-              self->CancelPendingOps();
+              self->ReportSetupError();
               return S_OK;
             }
             self->comp_controller_ = comp;
             if (FAILED(comp->QueryInterface(IID_PPV_ARGS(&self->controller_))) ||
                 !self->controller_) {
-              self->CancelPendingOps();
+              self->ReportSetupError();
               return S_OK;
             }
             if (FAILED(self->controller_->get_CoreWebView2(&self->webview_)) ||
                 !self->webview_) {
-              self->CancelPendingOps();
+              self->ReportSetupError();
               return S_OK;
             }
 
@@ -1889,7 +1934,7 @@ void WindowsWebViewInstance::Initialize(
                       if (!is_virtual_inline &&
                           inst->has_navigation_decision_ &&
                           inst->plugin_ != nullptr && uri != "about:blank" &&
-                          uri.rfind("data:", 0) != 0) {
+                          (inst->isolated_ || uri.rfind("data:", 0) != 0)) {
                         if (inst->approved_navigation_uri_ == uri) {
                           inst->approved_navigation_uri_.clear();
                         } else {
@@ -2124,6 +2169,10 @@ void WindowsWebViewInstance::Initialize(
                     .Get(),
                 &self->web_message_token_);
 
+            if (self->isolated_ && !self->SeedCookies(creation_args)) {
+              self->ReportSetupError();
+              return S_OK;
+            }
             bool has_html = false;
             const std::string init_html =
                 GetStringArg(creation_args, "initialHtml", &has_html);
@@ -2163,8 +2212,24 @@ void WindowsWebViewInstance::Initialize(
               self->plugin_->SendEvent("onViewCreated", std::move(ready_ev));
             }
             return S_OK;
-          })
-          .Get());
+          });
+  if (!isolated_) {
+    env3_->CreateCoreWebView2CompositionController(composition_parent, completed.Get());
+    return;
+  }
+  // Never fall back to the application's default profile.
+  const std::wstring name = L"Plugin-" + std::to_wstring(GetCurrentProcessId()) +
+                            L"-" + std::to_wstring(controller_id_);
+  ComPtr<ICoreWebView2Environment10> env10;
+  ComPtr<ICoreWebView2ControllerOptions> options;
+  if (FAILED(env3_.As(&env10)) ||
+      FAILED(env10->CreateCoreWebView2ControllerOptions(&options)) ||
+      FAILED(options->put_ProfileName(name.c_str())) ||
+      FAILED(options->put_IsInPrivateModeEnabled(TRUE)) ||
+      FAILED(env10->CreateCoreWebView2CompositionControllerWithOptions(
+          composition_parent, options.Get(), completed.Get()))) {
+    ReportSetupError();
+  }
 }
 
 void WindowsWebViewInstance::Dispose() {
@@ -2196,6 +2261,15 @@ void WindowsWebViewInstance::Dispose() {
     webview_->remove_SourceChanged(source_changed_token_);
     webview_->remove_WebMessageReceived(web_message_token_);
     webview_->Stop();
+    if (isolated_) {
+      ComPtr<ICoreWebView2_13> view;
+      ComPtr<ICoreWebView2Profile> profile;
+      ComPtr<ICoreWebView2Profile8> deletable;
+      if (SUCCEEDED(webview_.As(&view)) && SUCCEEDED(view->get_Profile(&profile)) &&
+          SUCCEEDED(profile.As(&deletable))) {
+        deletable->Delete();
+      }
+    }
     webview_.Reset();
   }
   if (comp_controller_) {

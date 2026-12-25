@@ -497,13 +497,13 @@ LAZER_AUDIO_API int32_t LAZER_AUDIO_CALL lazer_audio_snapshot(
 LAZER_AUDIO_API int32_t LAZER_AUDIO_CALL lazer_audio_stream_info(
     LazerAudioEngine engine, LazerAudioStreamInfo *out);
 
-/* Copies the most recent post-DSP mono PCM samples into [out]. The returned
+/* Copies the most recent pre-volume mono PCM samples into [out]. The returned
  * count is bounded by [capacity], and zero means no analysis samples are ready.
  * This additive export does not alter the ABI struct layout.
  *
  * Contract, so a visualizer cannot misinterpret them:
- *   * the samples are the float block the DSP chain (volume, EQ, crossfeed,
- *     limiter) produced on the pump thread, mixed down to one channel;
+ *   * the pump thread mixes down to mono just before the first volume stage,
+ *     or after all processing if the chain omits software volume;
  *   * they run at the output session's sample rate, i.e. the clock reported as
  *     `outputSampleRate` by lazer_audio_stream_info — the bin width of any FFT
  *     over them depends on that rate, never on the source rate;

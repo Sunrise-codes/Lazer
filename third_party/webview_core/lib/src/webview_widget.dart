@@ -86,6 +86,7 @@ class _WebViewWidgetState extends State<WebViewWidget> {
           initialMethod: _params.initialMethod,
           initialHeaders: _params.initialHeaders,
           initialBody: _params.initialBody,
+          isolatedCookies: _params.isolatedCookies,
         );
         return WebViewPlatformBridge.active.buildView(
           context: context,

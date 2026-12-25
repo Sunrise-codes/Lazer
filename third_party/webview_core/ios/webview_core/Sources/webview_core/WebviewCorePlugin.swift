@@ -232,6 +232,10 @@ private final class IOSWebViewPlatformView: NSObject,
     self.hasNavigationDecision = creationArgs["hasNavigationDecision"] as? Bool ?? false
 
     let configuration = WKWebViewConfiguration()
+    let isolatedCookies = creationArgs["isolatedCookies"] as? [String: String]
+    if isolatedCookies != nil {
+      configuration.websiteDataStore = .nonPersistent()
+    }
     configuration.defaultWebpagePreferences.allowsContentJavaScript = self.javaScriptEnabled
     configuration.allowsInlineMediaPlayback = true
 
@@ -293,7 +297,29 @@ private final class IOSWebViewPlatformView: NSObject,
       let method = (creationArgs["initialMethod"] as? String ?? "GET").uppercased()
       let headers = extractHeaders(creationArgs["initialHeaders"])
       let body = (creationArgs["initialBody"] as? FlutterStandardTypedData)?.data
-      loadRequestInternal(url: url, method: method, headers: headers, body: body)
+      if let cookies = isolatedCookies, !cookies.isEmpty {
+        let store = configuration.websiteDataStore.httpCookieStore
+        let group = DispatchGroup()
+        for (name, value) in cookies {
+          guard let host = url.host, let cookie = HTTPCookie(properties: [
+            .name: name, .value: value, .domain: host, .path: "/", .secure: "TRUE"
+          ]) else {
+            plugin.sendEvent("onWebResourceError", arguments: [
+              "controllerId": controllerId, "errorCode": -1,
+              "description": "WebView cookie setup failed", "isForMainFrame": true
+            ])
+            return
+          }
+          group.enter()
+          store.setCookie(cookie) { group.leave() }
+        }
+        group.notify(queue: .main) { [weak self] in
+          guard let self = self, !self.isDisposed else { return }
+          self.loadRequestInternal(url: url, method: method, headers: headers, body: body)
+        }
+      } else {
+        loadRequestInternal(url: url, method: method, headers: headers, body: body)
+      }
     }
 
     DispatchQueue.main.async { [weak self] in

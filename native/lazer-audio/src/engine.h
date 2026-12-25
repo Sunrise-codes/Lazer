@@ -312,7 +312,7 @@ private:
     std::atomic<uint64_t> outputClippedSampleCount_{0};
     std::atomic<bool> outputTelemetryValid_{false};
     /* Analysis tap for the visualizer. `accept()` writes one mono sample per output-rate frame
-     * right after the DSP chain runs, and `readSamples` copies the newest window out. It is a
+     * before the DSP volume stage, and `readSamples` copies the newest window out. It is a
      * plain ring under a short lock rather than an atomic buffer: the only reader is a UI frame
      * loop, and the alternative — a lock-free writer — would let a reader see a block that is
      * still being written. Bit-perfect, DoP and native DSD bypass the float path entirely, so a

@@ -90,7 +90,7 @@ abstract interface class StreamingBufferHealthAudioEngine {
   bool restartStream();
 }
 
-/// The newest mono PCM from the current playback stream.
+/// The newest mono PCM from the current playback stream, before listening gain.
 ///
 /// The visualizer reads a bounded window from the active engine and uses the
 /// reported sample rate for its FFT. A bypassed or unavailable tap returns 0.
@@ -103,7 +103,7 @@ mixin AnalysisSampleSource {
   ///
   /// False before a source is open, and false for a native session that runs
   /// bit-perfect, DoP or native DSD: those hand the source bytes to the device
-  /// instead of the float DSP block the analysis tap sits behind.
+  /// instead of the float DSP block used for analysis.
   bool get hasAnalysisSamples => false;
 
   /// Clock rate of [readAnalysisSamples] in Hz, or 0 when it is unknown.
